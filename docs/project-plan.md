@@ -1,0 +1,20 @@
+# SteelSight project plan
+
+## Architecture assumptions
+
+- The initial input is a still image of a steel surface. Confirm which defect classes, image resolutions, and imaging conditions the selected dataset covers.
+- The available annotations determine the first prediction contract. Use image-level labels for classification, bounding boxes for detection, or pixel masks for segmentation. Confirm how defect-free images and missing annotations are represented and record how mixed label types will be handled before fixing an output schema.
+- Keep ingestion and validation, preprocessing, modeling, training, and inference as separate responsibilities inside `steelsight`. Use OpenCV at the image-decoding boundary. Define color order, image shape, and dtype when converting images to PyTorch tensors. When localizing defects, track spatial transforms so predictions can be mapped back to the original image.
+- Where available, split by a shared source identifier such as coil, strip, or production batch. Review duplicates and overlapping crops for leakage before freezing the split. Choose the grouping and split policy after inspecting the data.
+- Use small CPU-based fixtures for unit tests. Select the training device, model family, image size, and dependency versions after reviewing the dataset and available hardware.
+
+## Milestones
+
+| Milestone | Deliverables and completion criteria |
+| --- | --- |
+| 1. Project scaffold | Document objectives, assumptions, coding guidelines, and data storage. Verify the package builds and the smoke test passes. |
+| 2. Dataset and task definition | Select a dataset and review its license, labels, coverage, and source identifiers. Document the prediction contract and representative limitations. |
+| 3. Data pipeline | Implement and test image and annotation validation, preprocessing, and split generation. Record the split membership for a versioned snapshot and define the evaluation protocol, including metrics, before baseline development. |
+| 4. PyTorch baseline | Implement a baseline suited to the labels. Record the code revision, dataset and split versions, resolved dependencies, configuration, seeds, and hardware. Keep checkpoints and logs in local artifact storage. |
+| 5. Evaluation and inference | Use the validation split for model selection and the held-out test split for final reporting. Document representative failure cases and provide a reproducible command for single-image and folder inference. |
+| 6. Portfolio release | Publish setup and reproduction instructions, inspection examples, and known limits. Confirm the licenses permit redistribution of any examples or artifacts included in the release. |
