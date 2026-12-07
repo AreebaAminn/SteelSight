@@ -51,10 +51,18 @@ def read_annotated_image(image_path: Path, xml_path: Path) -> AnnotatedImage:
     try:
         with Image.open(image_path) as image:
             image.load()
-            width, height = image.size
+            size = image.size
     except (OSError, Image.DecompressionBombError) as error:
         raise ValueError(f"{image_path}: cannot decode image: {error}") from error
 
+    return read_voc_annotation(image_path, xml_path, size)
+
+
+def read_voc_annotation(
+    image_path: Path, xml_path: Path, image_size: tuple[int, int]
+) -> AnnotatedImage:
+    """Validate a Pascal VOC annotation against an already decoded image."""
+    width, height = image_size
     try:
         annotation = ElementTree.parse(xml_path).getroot()
         if annotation.tag != "annotation":

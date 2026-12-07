@@ -4,9 +4,10 @@
 
 - The initial input is a still image of a steel surface. Confirm which defect classes, image resolutions, and imaging conditions the selected dataset covers.
 - The available annotations determine the first prediction contract. Use image-level labels for classification, bounding boxes for detection, or pixel masks for segmentation. Confirm how defect-free images and missing annotations are represented and record how mixed label types will be handled before fixing an output schema.
-- Keep ingestion and validation, preprocessing, modeling, training, and inference as separate responsibilities inside `steelsight`. Use OpenCV at the image-decoding boundary. Define color order, image shape, and dtype when converting images to PyTorch tensors. When localizing defects, track spatial transforms so predictions can be mapped back to the original image.
+- Keep ingestion and validation, preprocessing, modeling, training, and inference as separate responsibilities inside `steelsight`. The detection smoke step reuses Pillow for validated image loading, emits RGB `float32` tensors in channel-first order, and delegates normalization and resizing to TorchVision. OpenCV is planned for further preprocessing. When localizing defects, track spatial transforms so predictions can be mapped back to the original image.
 - Where available, split by a shared source identifier such as coil, strip, or production batch. The local NEU-DET XML identifies the source database. The implemented 70/15/15 split balances image-level category counts and groups exact decoded-pixel matches. Review overlapping crops before freezing splits for evaluation.
-- Use small CPU-based fixtures for unit tests. Select the training device, model family, image size, and dependency versions after reviewing the dataset and available hardware.
+- Use small CPU-based fixtures for unit tests. The baseline uses COCO-pretrained Faster R-CNN MobileNetV3-Large 320 FPN with a seven-class predictor, batch size one by default, and one trainable MobileNet stage. A bounded CUDA dry run checks the pipeline before full training.
+- Report COCO bounding-box mAP at IoU 0.50 and at IoUs 0.50 through 0.95. Select checkpoints on validation mAP@0.5:0.95 and reserve the test split for final evaluation.
 
 ## Milestones
 

@@ -12,6 +12,8 @@ The explorer reads the local NEU-DET snapshot from `data/raw/NEU-DET/`. It pairs
 
 The NEU-DET split command writes `data/processed/NEU-DET/splits/seed-42.json`. The manifest lists the image filenames for each split alongside the seed and split percentages. Use `IMAGES/<filename>` and `ANNOTATIONS/<stem>.xml` relative to the same raw snapshot when consuming it.
 
+The baseline reads the existing train and validation lists and records the manifest SHA-256 in the best checkpoint. Reserve test images and annotations for final evaluation.
+
 Record each dataset’s source, upstream release or checksum, license, annotation schema, class mapping, and grouping identifiers where available. Reference images and annotations by stable IDs or relative paths. Record the source version, code revision, and configuration used to produce each derived version. Keep split membership with the versioned data and reference it from experiment records.
 
 Git tracks this guide. Dataset files, derived data, and local manifests stay in dataset storage. Use `artifacts/` or configured external storage for run outputs such as checkpoints, predictions, and reports.
