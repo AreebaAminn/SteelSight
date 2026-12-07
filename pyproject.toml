@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["mypy>=1.10", "ruff>=0.5"]
+explore = ["Pillow>=10"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

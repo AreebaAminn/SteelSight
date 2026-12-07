@@ -8,6 +8,10 @@ Create directories as datasets are added. Use a dataset name and version in each
 | `data/interim/<dataset>/<version>/` | Regenerable conversion outputs, validation reports, or temporary preprocessing results. |
 | `data/processed/<dataset>/<version>/` | Validated records and split manifests consumed by training and evaluation. Use separate outputs for different preprocessing or split configurations. |
 
+The explorer reads the local NEU-DET snapshot from `data/raw/NEU-DET/`. It pairs JPEGs in `IMAGES/` with Pascal VOC XML files in `ANNOTATIONS/` by filename stem. The dataset uses both full filenames and stems in its XML `<filename>` fields.
+
+The NEU-DET split command writes `data/processed/NEU-DET/splits/seed-42.json`. The manifest lists the image filenames for each split alongside the seed and split percentages. Use `IMAGES/<filename>` and `ANNOTATIONS/<stem>.xml` relative to the same raw snapshot when consuming it.
+
 Record each dataset’s source, upstream release or checksum, license, annotation schema, class mapping, and grouping identifiers where available. Reference images and annotations by stable IDs or relative paths. Record the source version, code revision, and configuration used to produce each derived version. Keep split membership with the versioned data and reference it from experiment records.
 
 Git tracks this guide. Dataset files, derived data, and local manifests stay in dataset storage. Use `artifacts/` or configured external storage for run outputs such as checkpoints, predictions, and reports.

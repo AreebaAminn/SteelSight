@@ -22,6 +22,7 @@ htmlcov/
 !/data/README.md
 /artifacts/
 /checkpoints/
+/outputs/visualizations/
 /runs/
 /weights/
 *.pt
