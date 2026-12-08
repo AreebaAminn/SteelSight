@@ -1,13 +1,12 @@
 # SteelSight
 
-SteelSight is a computer vision portfolio project for inspecting steel surfaces. Its goal is to detect visible defects and turn model predictions into inspection outputs that someone can review. The project validates NEU-DET annotations, renders labeled examples, creates reproducible splits, and provides a Faster R-CNN training and validation pipeline.
+SteelSight is a computer vision portfolio project for inspecting steel surfaces. Its goal is to detect visible defects and turn model predictions into inspection outputs that someone can review. The project validates NEU-DET annotations, renders labeled examples, creates reproducible splits, and provides Faster R-CNN training and validation analysis.
 
 ## Planned features
 
 - Use OpenCV for image decoding and preprocessing, with shared input handling for training and inference.
-- Run the first full PyTorch baseline and review its validation results.
 - Run inference on individual images and folders. Add visual overlays when the selected dataset supports localization.
-- Report baseline results and recurring failure cases using the evaluation protocol defined after dataset review.
+- Run final evaluation on the held-out test split after model selection is complete.
 
 The project targets Python 3.11 or newer. NEU-DET provides bounding boxes for exploring object detection. The milestones and working assumptions are in the [project plan](docs/project-plan.md). Dataset layout and provenance requirements are in the [data guide](data/README.md).
 
@@ -114,6 +113,68 @@ Each run writes to a new, Git-ignored directory under `artifacts/runs/` by defau
 The pipeline seeds Python, NumPy, PyTorch, and the training shuffle and requests deterministic algorithms in warning mode. CUDA ROI Align backward can still produce numerical differences. GPU memory columns are blank for CPU runs. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/stable/notes/randomness.html)
 
 Run the evaluator and pipeline tests with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. They use synthetic CPU images and require the `detection` and `train` extras.
+
+## Review the trained baseline on validation
+
+With the `detection` and `train` extras in the existing environment, run from the project root in PowerShell.
+
+```powershell
+.\.venv\Scripts\python.exe -m steelsight.detection.evaluate --checkpoint 'artifacts/runs/neudet-baseline-20261207T164249450645Z/best.pt'
+```
+
+The command verifies the checkpoint's class map and the saved split manifest hash, restores the detector from the checkpoint, and runs inference on all 270 validation images. It uses CUDA and batch size one by default. `--device cpu`, `--output-dir`, and `--help` are available. The command opens the checkpoint and split manifest read-only. The held-out test images and annotations are reserved for final evaluation.
+
+`summary.json` records checkpoint and manifest provenance, metrics, and the selected examples. `summary.csv` contains the overall row and six class rows, with the number of images and annotated objects. AP@0.5, AP@0.75, and AP@0.5:0.95 are on a 0–1 scale. AP@0.75 asks for tighter overlap between the predicted box and the annotation. The evaluation uses COCO's all-area setting with up to 100 detections and the detector's normal postprocessing. [COCO detection evaluation](https://cocodataset.org/#detection-eval)
+
+Side-by-side PNGs appear in `visualizations/` within the new run directory under `artifacts/evaluations/`, which Git ignores. The left panel shows the annotated boxes and the right panel shows predicted classes and confidence scores. The default visual confidence cutoff is `0.50`. Boxes are paired in confidence order with one same-class annotation at IoU ≥ `0.50`. Unpaired annotations are marked missed and unpaired predictions are marked false positives. Loose localization examples show matches with IoU below `0.75`. `--score-threshold` changes the visual review while COCO AP uses all detections returned by the model. `--examples-per-kind` controls the maximum number of images for each type of example.
+
+The epoch-10 checkpoint reproduced validation mAP@0.5 of `0.612615` and mAP@0.5:0.95 of `0.261956`. Its mAP@0.75 was `0.181628`. `patches` led on both requested AP measures, and `crazing` was weakest. The loose-localization panels show how a high-confidence prediction can cover the defect and still disagree with the annotation about its extent.
+
+## Sweep confidence cutoffs and diagnose localization
+
+Run from the project root with the same `detection` and `train` extras.
+
+```powershell
+.\.venv\Scripts\python.exe -m steelsight.detection.sweep --checkpoint 'artifacts/runs/neudet-baseline-20261207T164249450645Z/best.pt'
+```
+
+The sweep runs validation inference once. It applies inclusive cutoffs from `0.05` through `0.95` in steps of `0.05` to the returned predictions. The saved detector's score floor, non-maximum suppression, and detection cap still govern which boxes it returns. The same checkpoint and manifest checks apply as in the detailed evaluation command.
+
+Within each image, predictions are processed in descending score order. A prediction claims the highest-IoU unclaimed annotation of the same class if it reaches the evaluation IoU. The sweep matches independently at IoU `0.50` and `0.75`. A higher cutoff takes a shorter prefix of the same score order. Overall precision, recall, and F1 use micro totals across classes. False positives count toward the predicted class, and false negatives count toward the annotated class. A zero denominator is reported as zero. The precision–recall plot omits points with zero predictions.
+
+Each false positive receives the first applicable category in this order. A duplicate overlaps a claimed same-class annotation at the evaluation IoU or higher. Class confusion overlaps a different-class annotation at the evaluation IoU or higher. Localization overlaps a same-class annotation from IoU `0.10` up to the evaluation IoU. Class and localization covers the same overlap range for a different class. Background covers boxes with no annotation overlap of at least `0.10`. The confusion table records the highest-overlap different class for pure class confusions. [TIDE error taxonomy](https://dbolya.github.io/tide/paper.pdf#page=5)
+
+The report counts unmatched annotations at each point. It also shows how many become matched at confidence `0.05` and how many remain unmatched among the boxes the detector returns. Loose matches are IoU `0.50` through less than `0.75`. The stricter IoU results come from matching again, so a lower-scoring box may replace a loose match.
+
+The global candidate maximizes validation micro-F1 at IoU `0.50` on the tested grid, with the higher confidence winning ties. Each class has an exploratory candidate selected the same way. The checkpoint and thresholds were selected using the same validation data, so the reported peak can overstate performance on fresh data. Fitting six separate cutoffs gives the selection more ways to fit noise. Choose the operating point before the final test evaluation. [Threshold tuning and overfitting](https://scikit-learn.org/stable/auto_examples/model_selection/plot_cost_sensitive_learning.html)
+
+By default the command writes to a new Git-ignored directory under `artifacts/evaluations/`. `sweep.csv` contains all confidence, IoU, and class rows. `class-confusions.csv` lists nonzero annotation-to-prediction class pairs. `summary.json` records checkpoint and manifest hashes, inference settings, the grid, and the selected candidates. The three PNGs show precision–recall, F1 versus confidence, and localization errors at the global candidate. `--output-dir` sets a new destination and `--device cpu` runs inference on CPU.
+
+## Compare one and two trainable backbone stages
+
+The hypothesis is that updating one more MobileNet feature stage will improve how tightly the detector localizes steel defects. Inspect AP@0.75 and per-class AP for `crazing` and `rolled-in_scale` in particular. The stage flag selects the final MobileNet feature stages that receive gradients. The detector architecture, COCO initialization, FPN, and detection heads use the same setup as the baseline. The training CLI defaults to one stage. [TorchVision MobileNet stage selection](https://github.com/pytorch/vision/blob/v0.26.0/torchvision/models/detection/backbone_utils.py)
+
+Use the fixed `seed-42.json` manifest with 1,260 training and 270 validation images. The two-stage run starts from the same COCO weights with 10 epochs, seed `42`, batch size `1`, and SGD at `0.001`. Both runs select the best checkpoint by validation mAP@0.50:0.95. Evaluation keeps the detector's original score floor, NMS, and detection cap. Reserve the test images and annotations for final evaluation.
+
+Run a bounded preflight first. It uses at most two training and two validation batches in one epoch and writes to a new directory.
+
+```powershell
+.\.venv\Scripts\python.exe -m steelsight.detection.train --trainable-backbone-stages 2 --dry-run
+```
+
+Start the full experiment explicitly from the project root when ready. The comparison command runs after all 10 epochs finish.
+
+```powershell
+$run = 'artifacts/experiments/neudet-backbone-ablation/stages-2'
+.\.venv\Scripts\python.exe -m steelsight.detection.train --trainable-backbone-stages 2 --epochs 10 --batch-size 1 --learning-rate 0.001 --seed 42 --output-dir $run
+if ($LASTEXITCODE -eq 0) {
+    .\.venv\Scripts\python.exe -m steelsight.detection.compare_backbones --baseline-run 'artifacts/runs/neudet-baseline-20261207T164249450645Z' --experiment-run $run --output-dir 'artifacts/experiments/neudet-backbone-ablation/comparison'
+}
+```
+
+The comparison checks training controls and epoch histories, then evaluates both selected checkpoints with the same COCO protocol. `comparison.csv` and `comparison.json` include overall and per-class AP@0.50, AP@0.75, AP@0.50:0.95, and two-stage minus one-stage deltas. `comparison.png` shows the localization-oriented AP metrics. `resources.csv` compares median and total epoch time, the longest epoch, and peak PyTorch allocated and reserved GPU memory. Epoch time includes validation. The median reduces the impact of the recorded baseline's unusually long sixth epoch, while total time still includes it.
+
+Two matched dry runs can exercise the report with their shared validation prefix. Their report is labeled `bounded_dry_run` and records its sample size. A full validation report requires two complete training histories on the fixed split. The CUDA setup reports a nondeterministic ROI Align backward kernel, so a single seed gives one paired result for the full experiment. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/stable/notes/randomness.html)
 
 ## Repository layout
 

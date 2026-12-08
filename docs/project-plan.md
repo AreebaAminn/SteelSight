@@ -8,6 +8,8 @@
 - Where available, split by a shared source identifier such as coil, strip, or production batch. The local NEU-DET XML identifies the source database. The implemented 70/15/15 split balances image-level category counts and groups exact decoded-pixel matches. Review overlapping crops before freezing splits for evaluation.
 - Use small CPU-based fixtures for unit tests. The baseline uses COCO-pretrained Faster R-CNN MobileNetV3-Large 320 FPN with a seven-class predictor, batch size one by default, and one trainable MobileNet stage. A bounded CUDA dry run checks the pipeline before full training.
 - Report COCO bounding-box mAP at IoU 0.50 and at IoUs 0.50 through 0.95. Select checkpoints on validation mAP@0.5:0.95 and reserve the test split for final evaluation.
+- For validation error analysis, report per-class AP at IoU 0.50, IoU 0.75, and across 0.50 through 0.95. Review representative detections and sweep confidence cutoffs for class-aware F1, localization errors, duplicates, class confusion, and missed defects. Freeze the selected operating point before final test evaluation.
+- The backbone experiment compares one and two trainable MobileNet feature stages with the same initialization, training settings, manifest, and detector postprocessing. Use validation AP@0.75 and class-level AP to assess localization alongside epoch time and peak CUDA memory.
 
 ## Milestones
 
@@ -19,3 +21,4 @@
 | 4. PyTorch baseline | Implement a baseline suited to the labels. Record the code revision, dataset and split versions, resolved dependencies, configuration, seeds, and hardware. Keep checkpoints and logs in local artifact storage. |
 | 5. Evaluation and inference | Use the validation split for model selection and the held-out test split for final reporting. Document representative failure cases and provide a reproducible command for single-image and folder inference. |
 | 6. Portfolio release | Publish setup and reproduction instructions, inspection examples, and known limits. Confirm the licenses permit redistribution of any examples or artifacts included in the release. |
+| 7. Backbone ablation | Reproduce the saved one-stage validation scores and verify both stage settings with paired CUDA dry runs. Run the two-stage experiment explicitly, then compare the selected checkpoints on the fixed validation split for overall and per-class AP, epoch time, and peak GPU memory. |

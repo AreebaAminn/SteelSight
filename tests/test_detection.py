@@ -160,3 +160,16 @@ class DetectorTests(TestCase):
         self.assertEqual(predictor.cls_score.in_features, 16)
         self.assertEqual(predictor.cls_score.out_features, 7)
         self.assertEqual(predictor.bbox_pred.out_features, 7 * 4)
+
+    def test_two_stages_keep_the_same_pretrained_detector_and_head_size(self) -> None:
+        original = SimpleNamespace(roi_heads=SimpleNamespace(box_predictor=FastRCNNPredictor(16, 91)))
+        with patch(
+            "steelsight.detection.model.fasterrcnn_mobilenet_v3_large_320_fpn", return_value=original
+        ) as factory:
+            model = build_detector(trainable_backbone_stages=2)
+
+        factory.assert_called_once_with(
+            weights=FasterRCNN_MobileNet_V3_Large_320_FPN_Weights.COCO_V1,
+            trainable_backbone_layers=2,
+        )
+        self.assertEqual(model.roi_heads.box_predictor.cls_score.out_features, 7)

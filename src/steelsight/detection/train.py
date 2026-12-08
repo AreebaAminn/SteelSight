@@ -24,7 +24,13 @@ from torch.utils.data import DataLoader
 from steelsight.data.detection import CLASS_TO_ID, NEUDETDetectionDataset
 from steelsight.detection.engine import collate_detection, train_batch
 from steelsight.detection.evaluation import evaluate
-from steelsight.detection.model import TRAINABLE_BACKBONE_LAYERS, WEIGHTS, build_detector
+from steelsight.detection.model import (
+    ARCHITECTURE,
+    MAX_TRAINABLE_BACKBONE_STAGES,
+    TRAINABLE_BACKBONE_LAYERS,
+    WEIGHTS,
+    build_detector,
+)
 from steelsight.detection.reporting import EpochResult, plot_history, save_best_checkpoint, write_history
 
 DRY_RUN_BATCHES = 2
@@ -45,6 +51,7 @@ class TrainingConfig:
     seed: int = 42
     device: str = "cuda"
     dry_run: bool = False
+    trainable_backbone_stages: int = TRAINABLE_BACKBONE_LAYERS
 
 
 def _validate_config(config: TrainingConfig) -> None:
@@ -56,6 +63,8 @@ def _validate_config(config: TrainingConfig) -> None:
         raise ValueError("Seed must be between 0 and 4294967295")
     if config.device not in ("cuda", "cpu"):
         raise ValueError("Device must be cuda or cpu")
+    if not 0 <= config.trainable_backbone_stages <= MAX_TRAINABLE_BACKBONE_STAGES:
+        raise ValueError(f"Trainable backbone stages must be between 0 and {MAX_TRAINABLE_BACKBONE_STAGES}")
     raw_dir = config.dataset_dir.resolve()
     if any(path.resolve().is_relative_to(raw_dir) for path in (config.output_dir, config.weights_cache)):
         raise ValueError("Run artifacts and the weights cache must be outside the raw dataset")
@@ -94,9 +103,9 @@ def _run_metadata(
         "train_split": "train",
         "evaluation_split": "validation",
         "class_to_id": {"background": 0, **CLASS_TO_ID},
-        "architecture": "fasterrcnn_mobilenet_v3_large_320_fpn",
+        "architecture": ARCHITECTURE,
         "initial_weights": WEIGHTS.name,
-        "trainable_backbone_layers": TRAINABLE_BACKBONE_LAYERS,
+        "trainable_backbone_layers": config.trainable_backbone_stages,
         "optimizer": "SGD",
         "precision": "float32",
         "determinism": "warn_only",
@@ -158,7 +167,14 @@ def run_training(config: TrainingConfig) -> list[EpochResult]:
         _report(output, f"Dry run: one epoch with up to {limit} train and {limit} validation batches")
 
     torch.hub.set_dir(str(config.weights_cache.resolve()))
-    model = build_detector().to(device)
+    model = build_detector(trainable_backbone_stages=config.trainable_backbone_stages).to(device)
+    backbone_parameters = sum(
+        parameter.numel()
+        for name, parameter in model.named_parameters()
+        if name.startswith("backbone.body.") and parameter.requires_grad
+    )
+    metadata["trainable_backbone_parameters"] = backbone_parameters
+    _report(output, f"Trainable MobileNet stages: {config.trainable_backbone_stages} ({backbone_parameters:,} parameters)")
     optimizer = torch.optim.SGD(
         (parameter for parameter in model.parameters() if parameter.requires_grad), lr=config.learning_rate
     )
@@ -237,11 +253,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="Compute device")
     parser.add_argument("--dry-run", action="store_true", help="Run one epoch with at most two batches per split")
+    parser.add_argument(
+        "--trainable-backbone-stages", type=int, choices=range(MAX_TRAINABLE_BACKBONE_STAGES + 1),
+        default=TRAINABLE_BACKBONE_LAYERS, help="Number of final MobileNet feature stages to train",
+    )
     args = parser.parse_args(argv)
     if args.output_dir is None:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         mode = "dry" if args.dry_run else "baseline"
-        args.output_dir = Path("artifacts/runs") / f"neudet-{mode}-{timestamp}"
+        if args.trainable_backbone_stages == TRAINABLE_BACKBONE_LAYERS:
+            args.output_dir = Path("artifacts/runs") / f"neudet-{mode}-{timestamp}"
+        else:
+            mode = "dry" if args.dry_run else "train"
+            args.output_dir = Path("artifacts/experiments") / (
+                f"neudet-backbone-{args.trainable_backbone_stages}-{mode}-{timestamp}"
+            )
 
     try:
         run_training(TrainingConfig(**vars(args)))

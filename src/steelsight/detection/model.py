@@ -1,22 +1,40 @@
-"""Construct the pretrained SteelSight Faster R-CNN detector."""
+"""Construct the SteelSight Faster R-CNN detector for training or checkpoint loading."""
 
+from torch.nn import BatchNorm2d
 from torchvision.models.detection import (
     FasterRCNN,
     FasterRCNN_MobileNet_V3_Large_320_FPN_Weights,
     fasterrcnn_mobilenet_v3_large_320_fpn,
 )
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+from torchvision.ops.misc import FrozenBatchNorm2d
 
 from steelsight.data.detection import NUM_CLASSES
 
 WEIGHTS = FasterRCNN_MobileNet_V3_Large_320_FPN_Weights.COCO_V1
 TRAINABLE_BACKBONE_LAYERS = 1
+MAX_TRAINABLE_BACKBONE_STAGES = 6
+ARCHITECTURE = "fasterrcnn_mobilenet_v3_large_320_fpn"
 
 
-def build_detector() -> FasterRCNN:
-    """Load the COCO detector and replace its box predictor for six defects and background."""
+def build_detector(
+    *, pretrained: bool = True, trainable_backbone_stages: int = TRAINABLE_BACKBONE_LAYERS
+) -> FasterRCNN:
+    """Initialize with COCO weights for training or prepare to load a full checkpoint."""
+    if not pretrained:
+        model = fasterrcnn_mobilenet_v3_large_320_fpn(
+            weights=None, weights_backbone=None, num_classes=NUM_CLASSES
+        )
+        # TorchVision selects ordinary batch norm without pretrained weights. The
+        # SteelSight checkpoint was trained with frozen batch norm in this backbone.
+        for module in model.backbone.modules():
+            for name, child in module.named_children():
+                if isinstance(child, BatchNorm2d):
+                    setattr(module, name, FrozenBatchNorm2d(child.num_features, eps=child.eps))
+        return model
+
     model = fasterrcnn_mobilenet_v3_large_320_fpn(
-        weights=WEIGHTS, trainable_backbone_layers=TRAINABLE_BACKBONE_LAYERS
+        weights=WEIGHTS, trainable_backbone_layers=trainable_backbone_stages
     )
     input_features = model.roi_heads.box_predictor.cls_score.in_features
     model.roi_heads.box_predictor = FastRCNNPredictor(input_features, NUM_CLASSES)

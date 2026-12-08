@@ -134,14 +134,17 @@ class BaselineTests(TestCase):
 
     def test_multi_epoch_run_saves_best_checkpoint_and_complete_history(self) -> None:
         model = TinyDetector()
-        config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=3, device="cpu")
+        config = TrainingConfig(
+            self.dataset, self.manifest, self.output, epochs=3, device="cpu", trainable_backbone_stages=2,
+        )
         with (
-            patch("steelsight.detection.train.build_detector", return_value=model),
+            patch("steelsight.detection.train.build_detector", return_value=model) as factory,
             patch("torch.hub.set_dir"),
             redirect_stdout(StringIO()),
         ):
             history = run_training(config)
 
+        factory.assert_called_once_with(trainable_backbone_stages=2)
         self.assertCountEqual(model.train_shades, [32, 48, 64] * 3)
         self.assertEqual(model.validation_shades, [160, 176, 192] * 3)
         self.assertGreater(history[0].train_loss, history[-1].train_loss)
@@ -155,6 +158,8 @@ class BaselineTests(TestCase):
         self.assertAlmostEqual(checkpoint["best_score"], 1.0)
         self.assertEqual(checkpoint["selection_metric"], "val_map_50_95")
         self.assertEqual(checkpoint["metadata"]["configuration"]["seed"], 42)
+        self.assertEqual(checkpoint["metadata"]["configuration"]["trainable_backbone_stages"], 2)
+        self.assertEqual(checkpoint["metadata"]["trainable_backbone_layers"], 2)
         self.assertEqual(checkpoint["metadata"]["evaluation_split"], "validation")
         self.assertIn("optimizer_state_dict", checkpoint)
         self.assertIn("Saved best.pt (epoch 2", (self.output / "train.log").read_text(encoding="utf-8"))
