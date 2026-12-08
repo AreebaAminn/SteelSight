@@ -12,6 +12,7 @@ from importlib.metadata import PackageNotFoundError, version
 from itertools import islice
 from math import isfinite
 from pathlib import Path
+from pickle import UnpicklingError
 from platform import python_version
 from subprocess import DEVNULL, CalledProcessError, check_output
 from time import perf_counter
@@ -20,6 +21,7 @@ import numpy as np
 import torch
 import torchvision
 from torch.utils.data import DataLoader
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 
 from steelsight.data.detection import CLASS_TO_ID, NEUDETDetectionDataset
 from steelsight.detection.engine import collate_detection, train_batch
@@ -30,8 +32,10 @@ from steelsight.detection.model import (
     TRAINABLE_BACKBONE_LAYERS,
     WEIGHTS,
     build_detector,
+    freeze_mobile_backbone,
 )
-from steelsight.detection.reporting import EpochResult, plot_history, save_best_checkpoint, write_history
+from steelsight.detection.reporting import EpochResult, plot_history, save_checkpoint, write_history
+from steelsight.detection.resume import ResumeCheckpoint, capture_rng, read_resume_checkpoint, restore_rng, validate_resume
 
 DRY_RUN_BATCHES = 2
 BYTES_PER_MIB = 1024**2
@@ -52,6 +56,8 @@ class TrainingConfig:
     device: str = "cuda"
     dry_run: bool = False
     trainable_backbone_stages: int = TRAINABLE_BACKBONE_LAYERS
+    lr_scheduler: str = "none"
+    early_stopping_patience: int = 0
 
 
 def _validate_config(config: TrainingConfig) -> None:
@@ -63,11 +69,15 @@ def _validate_config(config: TrainingConfig) -> None:
         raise ValueError("Seed must be between 0 and 4294967295")
     if config.device not in ("cuda", "cpu"):
         raise ValueError("Device must be cuda or cpu")
+    if config.lr_scheduler not in ("none", "plateau") or config.early_stopping_patience < 0:
+        raise ValueError("Use scheduler none or plateau and a nonnegative early-stopping patience")
     if not 0 <= config.trainable_backbone_stages <= MAX_TRAINABLE_BACKBONE_STAGES:
         raise ValueError(f"Trainable backbone stages must be between 0 and {MAX_TRAINABLE_BACKBONE_STAGES}")
     raw_dir = config.dataset_dir.resolve()
     if any(path.resolve().is_relative_to(raw_dir) for path in (config.output_dir, config.weights_cache)):
         raise ValueError("Run artifacts and the weights cache must be outside the raw dataset")
+    if config.output_dir.exists():
+        raise ValueError(f"Run directory already exists: {config.output_dir}. Choose a new --output-dir.")
 
 
 def _seed_run(seed: int) -> None:
@@ -130,20 +140,31 @@ def _report(output: Path, message: str) -> None:
         print(message, file=log)
 
 
-def run_training(config: TrainingConfig) -> list[EpochResult]:
+def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = None) -> list[EpochResult]:
     """Run the configured epochs using train for updates and validation for selection."""
     _validate_config(config)
     _seed_run(config.seed)
     if config.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable in this Python environment")
     device = torch.device("cuda:0" if config.device == "cuda" else "cpu")
-    epochs = 1 if config.dry_run else config.epochs
+    completed_epoch = resume.epoch if resume else 0
+    if config.epochs <= completed_epoch:
+        raise ValueError(f"--epochs is the total target and must exceed completed epoch {completed_epoch}")
+    end_epoch = completed_epoch + 1 if config.dry_run else config.epochs
     limit = DRY_RUN_BATCHES if config.dry_run else None
-    metadata = _run_metadata(config, device, epochs, limit)
+    metadata = _run_metadata(config, device, end_epoch - completed_epoch, limit)
+    metadata["start_epoch"] = completed_epoch + 1
+    if resume:
+        validate_resume(resume, metadata, dry_run=config.dry_run)
+        metadata["resume"] = {
+            "path": str(resume.path.resolve()), "sha256": resume.sha256, "completed_epoch": resume.epoch,
+            "previous_learning_rate": resume.learning_rate, "starting_learning_rate": config.learning_rate,
+        }
 
     train_data = NEUDETDetectionDataset(config.dataset_dir, config.manifest, split="train")
     validation_data = NEUDETDetectionDataset(config.dataset_dir, config.manifest, split="validation")
-    generator = torch.Generator().manual_seed(config.seed)
+    shuffle_seed = config.seed + completed_epoch
+    generator = torch.Generator().manual_seed(shuffle_seed)
     train_loader = DataLoader(
         train_data,
         batch_size=config.batch_size,
@@ -155,6 +176,43 @@ def run_training(config: TrainingConfig) -> list[EpochResult]:
     validation_loader = DataLoader(
         validation_data, batch_size=config.batch_size, num_workers=0, collate_fn=collate_detection,
     )
+    if resume:
+        model = build_detector(pretrained=False)
+        freeze_mobile_backbone(model, config.trainable_backbone_stages)
+        model.load_state_dict(resume.model_state)
+        model.to(device)
+    else:
+        torch.hub.set_dir(str(config.weights_cache.resolve()))
+        model = build_detector(trainable_backbone_stages=config.trainable_backbone_stages).to(device)
+    optimizer = torch.optim.SGD(
+        (parameter for parameter in model.parameters() if parameter.requires_grad), lr=config.learning_rate
+    )
+    scheduler = (
+        ReduceLROnPlateau(optimizer, mode="max", factor=0.5, patience=2, threshold=0.0, min_lr=1e-6)
+        if config.lr_scheduler == "plateau" else None
+    )
+    rng_restored = scheduler_restored = False
+    if resume:
+        optimizer.load_state_dict(resume.optimizer_state)
+        for group in optimizer.param_groups:
+            group["lr"] = config.learning_rate
+        saved_scheduler = resume.training_state.get("scheduler")
+        if (
+            scheduler is not None and saved_scheduler is not None
+            and resume.metadata["configuration"].get("lr_scheduler") == config.lr_scheduler
+            and config.learning_rate == resume.learning_rate
+        ):
+            scheduler.load_state_dict(saved_scheduler)
+            scheduler_restored = True
+        rng = resume.training_state.get("rng")
+        if rng is not None:
+            restore_rng(rng, generator, device)
+            rng_restored = True
+        else:
+            _seed_run(config.seed)
+        metadata["rng_restored"] = rng_restored
+        metadata["scheduler_restored"] = scheduler_restored
+
     output = config.output_dir
     try:
         output.mkdir(parents=True, exist_ok=False)
@@ -166,8 +224,6 @@ def run_training(config: TrainingConfig) -> list[EpochResult]:
     if config.dry_run:
         _report(output, f"Dry run: one epoch with up to {limit} train and {limit} validation batches")
 
-    torch.hub.set_dir(str(config.weights_cache.resolve()))
-    model = build_detector(trainable_backbone_stages=config.trainable_backbone_stages).to(device)
     backbone_parameters = sum(
         parameter.numel()
         for name, parameter in model.named_parameters()
@@ -175,13 +231,17 @@ def run_training(config: TrainingConfig) -> list[EpochResult]:
     )
     metadata["trainable_backbone_parameters"] = backbone_parameters
     _report(output, f"Trainable MobileNet stages: {config.trainable_backbone_stages} ({backbone_parameters:,} parameters)")
-    optimizer = torch.optim.SGD(
-        (parameter for parameter in model.parameters() if parameter.requires_grad), lr=config.learning_rate
-    )
+    if resume:
+        _report(output, f"Restored {resume.path} at epoch {resume.epoch} | LR {resume.learning_rate:g} -> {config.learning_rate:g}")
+        rng_summary = "restored RNG streams" if rng_restored else f"reseeded RNG | shuffle seed {shuffle_seed}"
+        _report(output, f"Resume: {rng_summary} | scheduler state restored: {scheduler_restored}")
+    _report(output, f"Scheduler: {config.lr_scheduler} | early-stopping patience: {config.early_stopping_patience}")
     history: list[EpochResult] = []
     best_score = -1.0
-    for epoch in range(1, epochs + 1):
-        _report(output, f"Starting epoch {epoch}/{epochs}")
+    stale_epochs = 0
+    for epoch in range(completed_epoch + 1, end_epoch + 1):
+        learning_rate = float(optimizer.param_groups[0]["lr"])
+        _report(output, f"Starting epoch {epoch}/{end_epoch} | LR {learning_rate:g}")
         if device.type == "cuda":
             torch.cuda.synchronize(device)
             torch.cuda.reset_peak_memory_stats(device)
@@ -201,6 +261,10 @@ def run_training(config: TrainingConfig) -> list[EpochResult]:
             torch.cuda.synchronize(device)
             allocated = torch.cuda.max_memory_allocated(device) / BYTES_PER_MIB
             reserved = torch.cuda.max_memory_reserved(device) / BYTES_PER_MIB
+        duration = perf_counter() - started
+        if scheduler is not None:
+            scheduler.step(metrics.map_50_95)
+        next_lr = float(optimizer.param_groups[0]["lr"])
         result = EpochResult(
             epoch=epoch,
             train_batches=train_batches,
@@ -208,9 +272,11 @@ def run_training(config: TrainingConfig) -> list[EpochResult]:
             train_loss=train_loss / train_batches,
             val_map_50=metrics.map_50,
             val_map_50_95=metrics.map_50_95,
-            duration_seconds=perf_counter() - started,
+            duration_seconds=duration,
             peak_gpu_allocated_mib=allocated,
             peak_gpu_reserved_mib=reserved,
+            learning_rate=learning_rate,
+            next_learning_rate=next_lr,
         )
         history.append(result)
         memory = "CPU run"
@@ -218,15 +284,25 @@ def run_training(config: TrainingConfig) -> list[EpochResult]:
             memory = f"{allocated:.2f} MiB allocated / {reserved:.2f} MiB reserved"
         _report(
             output,
-            f"Epoch {epoch}/{epochs} | loss {result.train_loss:.6f} | val mAP@0.5 {result.val_map_50:.6f}"
+            f"Epoch {epoch}/{end_epoch} | loss {result.train_loss:.6f} | val mAP@0.5 {result.val_map_50:.6f}"
             f" | val mAP@0.5:0.95 {result.val_map_50_95:.6f} | {result.duration_seconds:.2f} s"
             f" | peak GPU memory {memory} | {train_batches} train batches, {metrics.images} validation images",
         )
+        if next_lr != learning_rate:
+            _report(output, f"Scheduler reduced LR {learning_rate:g} -> {next_lr:g} for the next epoch")
+        state = {"rng": capture_rng(generator, device), "scheduler": scheduler.state_dict() if scheduler else None}
+        save_checkpoint(output / "last.pt", model, optimizer, result, metadata, state)
         if result.val_map_50_95 > best_score:
-            save_best_checkpoint(output / "best.pt", model, optimizer, result, metadata)
+            save_checkpoint(output / "best.pt", model, optimizer, result, metadata, state)
             best_score = result.val_map_50_95
+            stale_epochs = 0
             _report(output, f"Saved best.pt (epoch {epoch}, val mAP@0.5:0.95 {best_score:.6f})")
+        else:
+            stale_epochs += 1
         write_history(output / "history.csv", history)
+        if config.early_stopping_patience and stale_epochs >= config.early_stopping_patience:
+            _report(output, f"Early stopping at epoch {epoch} after {stale_epochs} epochs without improving validation mAP")
+            break
 
     plot_history(output / "curves.png", history)
     _report(output, f"Saved history.csv and curves.png to {output}")
@@ -247,37 +323,53 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--output-dir", type=Path, help="New run directory under artifacts/runs by default")
     parser.add_argument("--weights-cache", type=Path, default=Path("artifacts/torch/hub"), help="Torch Hub cache")
-    parser.add_argument("--epochs", type=int, default=10, help="Number of training epochs")
-    parser.add_argument("--batch-size", type=int, default=1, help="Images per train or validation batch")
-    parser.add_argument("--learning-rate", type=float, default=0.001, help="SGD learning rate")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed")
-    parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="Compute device")
+    parser.add_argument("--epochs", type=int, default=10, help="Total target epoch, including completed epochs")
+    parser.add_argument("--batch-size", type=int, help="Images per batch (fresh run: 1; otherwise inherited)")
+    parser.add_argument("--learning-rate", type=float, help="Starting SGD rate (fresh run: 0.001; otherwise restored)")
+    parser.add_argument("--seed", type=int, help="Random seed (fresh run: 42; otherwise inherited)")
+    parser.add_argument("--device", choices=("cuda", "cpu"), help="Compute device (fresh run: cuda; otherwise inherited)")
+    parser.add_argument("--resume", type=Path, help="Existing best.pt or last.pt checkpoint from a completed epoch")
+    parser.add_argument("--lr-scheduler", choices=("none", "plateau"), help="Optional validation mAP plateau scheduler")
+    parser.add_argument("--early-stopping-patience", type=int, default=0, help="Epochs without a new best mAP (0 disables)")
     parser.add_argument("--dry-run", action="store_true", help="Run one epoch with at most two batches per split")
     parser.add_argument(
         "--trainable-backbone-stages", type=int, choices=range(MAX_TRAINABLE_BACKBONE_STAGES + 1),
-        default=TRAINABLE_BACKBONE_LAYERS, help="Number of final MobileNet feature stages to train",
+        help="Final MobileNet stages to train (fresh run: 1; otherwise inherited)",
     )
     args = parser.parse_args(argv)
-    if args.output_dir is None:
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        mode = "dry" if args.dry_run else "baseline"
-        if args.trainable_backbone_stages == TRAINABLE_BACKBONE_LAYERS:
-            args.output_dir = Path("artifacts/runs") / f"neudet-{mode}-{timestamp}"
-        else:
-            mode = "dry" if args.dry_run else "train"
-            args.output_dir = Path("artifacts/experiments") / (
-                f"neudet-backbone-{args.trainable_backbone_stages}-{mode}-{timestamp}"
-            )
-
     try:
-        run_training(TrainingConfig(**vars(args)))
+        options = vars(args).copy()
+        source = options.pop("resume")
+        resume = read_resume_checkpoint(source) if source else None
+        defaults = {"batch_size": 1, "seed": 42, "device": "cuda", "lr_scheduler": "none"}
+        if resume:
+            saved = resume.metadata["configuration"]
+            defaults.update({name: saved.get(name, default) for name, default in defaults.items()})
+        defaults["trainable_backbone_stages"] = resume.metadata.get("trainable_backbone_layers") if resume else TRAINABLE_BACKBONE_LAYERS
+        defaults["learning_rate"] = resume.learning_rate if resume else 0.001
+        for name, default in defaults.items():
+            if options[name] is None:
+                options[name] = default
+        if options["output_dir"] is None:
+            timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            stages = options["trainable_backbone_stages"]
+            if resume:
+                options["output_dir"] = Path("artifacts/experiments") / f"neudet-resume-{timestamp}"
+            elif stages == TRAINABLE_BACKBONE_LAYERS:
+                mode = "dry" if args.dry_run else "baseline"
+                options["output_dir"] = Path("artifacts/runs") / f"neudet-{mode}-{timestamp}"
+            else:
+                mode = "dry" if args.dry_run else "train"
+                options["output_dir"] = Path("artifacts/experiments") / f"neudet-backbone-{stages}-{mode}-{timestamp}"
+        args.batch_size = options["batch_size"]
+        run_training(TrainingConfig(**options), resume=resume)
     except torch.cuda.OutOfMemoryError as error:
         print(f"CUDA out of memory at batch size {args.batch_size}: {error}", file=sys.stderr)
         return 1
     except PackageNotFoundError:
         print("Install the detection and train extras in the active environment.", file=sys.stderr)
         return 1
-    except (OSError, RuntimeError, ValueError, ImportError) as error:
+    except (OSError, RuntimeError, ValueError, ImportError, UnpicklingError, EOFError, KeyError, TypeError) as error:
         print(f"SteelSight training failed: {error}", file=sys.stderr)
         return 1
     return 0

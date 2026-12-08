@@ -2,7 +2,9 @@
 
 import csv
 import json
+import os
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from importlib.util import find_spec
 from io import StringIO
 from pathlib import Path
@@ -18,8 +20,10 @@ try:
     from torch import Tensor, nn
 
     from steelsight.data.detection import DetectionTarget, NEUDETDetectionDataset
-    from steelsight.detection.evaluation import CocoBoxEvaluator
-    from steelsight.detection.train import TrainingConfig, main, run_training
+    from steelsight.detection.engine import train_batch
+    from steelsight.detection.evaluation import CocoBoxEvaluator, ValidationMetrics
+    from steelsight.detection.resume import capture_rng, read_resume_checkpoint
+    from steelsight.detection.train import TrainingConfig, _run_metadata, main, run_training
 except ModuleNotFoundError as error:
     if error.name not in {"torch", "torchvision", "numpy"}:
         raise
@@ -207,3 +211,110 @@ class BaselineTests(TestCase):
         self.assertEqual(status, 1)
         self.assertIn("CUDA out of memory at batch size 1", errors.getvalue())
         run.assert_called_once()
+
+    def write_resume_source(self, *, scheduler_state: bool = False) -> Path:
+        config = TrainingConfig(self.dataset, self.manifest, self.root / "original", device="cpu", trainable_backbone_stages=2)
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        metadata = _run_metadata(config, torch.device("cpu"), 10, None)
+        source_model = TinyDetector()
+        source_model.weight.data.fill_(0.4)
+        optimizer = torch.optim.SGD(source_model.parameters(), lr=0.001, momentum=0.9)
+        optimizer.state[source_model.weight]["momentum_buffer"] = torch.tensor(1.25)
+        checkpoint = {
+            "format_version": 1, "epoch": 10, "metadata": metadata,
+            "model_state_dict": source_model.state_dict(), "optimizer_state_dict": optimizer.state_dict(),
+        }
+        if scheduler_state:
+            settings = metadata["configuration"]
+            assert isinstance(settings, dict)
+            settings["lr_scheduler"] = "plateau"
+            scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+                optimizer, mode="max", factor=0.5, patience=2, threshold=0.0, min_lr=1e-6,
+            )
+            for score in (0.8, 0.7, 0.7):
+                scheduler.step(score)
+            checkpoint["training_state"] = {
+                "rng": capture_rng(torch.Generator().manual_seed(123), torch.device("cpu")),
+                "scheduler": scheduler.state_dict(),
+            }
+        path = self.root / "source.pt"
+        torch.save(checkpoint, path)
+        return path
+
+    def test_resume_restores_sgd_and_model_before_applying_new_lr(self) -> None:
+        path = self.write_resume_source()
+        original = path.read_bytes()
+        model = TinyDetector()
+        observed = []
+
+        def observe(model, optimizer, batch, device):
+            if not observed:
+                observed.append((model.weight.item(), optimizer.state[model.weight]["momentum_buffer"].item(),
+                                 optimizer.param_groups[0]["lr"]))
+            return train_batch(model, optimizer, batch, device)
+
+        config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=20, device="cpu",
+                                learning_rate=0.0003, dry_run=True, trainable_backbone_stages=2)
+        with (
+            patch("steelsight.detection.train.build_detector", return_value=model) as factory,
+            patch("steelsight.detection.train.freeze_mobile_backbone") as freeze,
+            patch("steelsight.detection.train.train_batch", side_effect=observe),
+            redirect_stdout(StringIO()),
+        ):
+            history = run_training(config, resume=read_resume_checkpoint(path))
+
+        factory.assert_called_once_with(pretrained=False)
+        freeze.assert_called_once_with(model, 2)
+        self.assertAlmostEqual(observed[0][0], 0.4)
+        self.assertEqual(observed[0][1:], (1.25, 0.0003))
+        self.assertEqual([(row.epoch, row.train_batches) for row in history], [(11, 2)])
+        latest = torch.load(self.output / "last.pt", weights_only=True)
+        self.assertEqual(latest["epoch"], 11)
+        self.assertEqual(latest["metadata"]["resume"]["previous_learning_rate"], 0.001)
+        self.assertEqual(latest["metadata"]["resume"]["starting_learning_rate"], 0.0003)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_resume_rejects_changed_stage_or_manifest_before_model_build(self) -> None:
+        parent = read_resume_checkpoint(self.write_resume_source())
+        config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=20, device="cpu", trainable_backbone_stages=2)
+        with patch("steelsight.detection.train.build_detector") as factory:
+            with self.assertRaisesRegex(ValueError, "trainable_backbone_layers"):
+                run_training(replace(config, trainable_backbone_stages=1), resume=parent)
+            self.manifest.write_bytes(self.manifest.read_bytes() + b"\n")
+            with self.assertRaisesRegex(ValueError, "manifest_sha256"):
+                run_training(config, resume=parent)
+        factory.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_resumed_plateau_scheduler_restores_patience_and_rng(self) -> None:
+        parent = read_resume_checkpoint(self.write_resume_source(scheduler_state=True))
+        config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=11, device="cpu",
+                                trainable_backbone_stages=2, lr_scheduler="plateau")
+        with (
+            patch("steelsight.detection.train.build_detector", return_value=TinyDetector()),
+            patch("steelsight.detection.train.freeze_mobile_backbone"),
+            patch("steelsight.detection.train.evaluate", return_value=ValidationMetrics(0.7, 0.7, 3)),
+            redirect_stdout(StringIO()),
+        ):
+            row, = run_training(config, resume=parent)
+
+        self.assertEqual((row.learning_rate, row.next_learning_rate), (0.001, 0.0005))
+        latest = torch.load(self.output / "last.pt", weights_only=True)
+        self.assertTrue(latest["metadata"]["rng_restored"])
+        self.assertTrue(latest["metadata"]["scheduler_restored"])
+        self.assertEqual(latest["optimizer_state_dict"]["param_groups"][0]["lr"], 0.0005)
+
+    def test_early_stopping_keeps_best_and_last_epochs_distinct(self) -> None:
+        config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=6, device="cpu",
+                                early_stopping_patience=2)
+        with (
+            patch("steelsight.detection.train.build_detector", return_value=TinyDetector()),
+            patch("torch.hub.set_dir"),
+            patch("steelsight.detection.train.evaluate", return_value=ValidationMetrics(0.5, 0.3, 3)),
+            redirect_stdout(StringIO()),
+        ):
+            history = run_training(config)
+
+        self.assertEqual([row.epoch for row in history], [1, 2, 3])
+        self.assertEqual(torch.load(self.output / "best.pt", weights_only=True)["epoch"], 1)
+        self.assertEqual(torch.load(self.output / "last.pt", weights_only=True)["epoch"], 3)

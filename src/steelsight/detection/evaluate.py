@@ -19,7 +19,7 @@ from torchvision.models.detection import FasterRCNN
 
 from steelsight.data.detection import CLASS_TO_ID, NEUDETDetectionDataset
 from steelsight.detection.engine import collate_detection
-from steelsight.detection.evaluation import CocoBoxEvaluator, DetailedMetrics, infer_detections
+from steelsight.detection.evaluation import ClassAP, CocoBoxEvaluator, DetailedMetrics, infer_detections
 from steelsight.detection.model import ARCHITECTURE, build_detector
 from steelsight.detection.review import (
     ID_TO_CLASS,
@@ -42,6 +42,7 @@ class EvaluationConfig:
     batch_size: int = 1
     score_threshold: float = 0.5
     examples_per_kind: int = 3
+    compare_to: Path | None = None
 
 
 def load_checkpoint(
@@ -73,12 +74,14 @@ def load_checkpoint(
     model = build_detector(pretrained=False)
     model.load_state_dict(state)
     model.to(device).eval()
+    settings = metadata.get("configuration")
     return model, {
         "path": str(checkpoint_path),
         "sha256": sha256(checkpoint_path.read_bytes()).hexdigest(),
         "epoch": checkpoint.get("epoch"),
         "architecture": metadata["architecture"],
         "recorded_epoch_metrics": checkpoint.get("epoch_metrics"),
+        "dry_run": settings.get("dry_run", False) if isinstance(settings, dict) else False,
     }
 
 
@@ -104,6 +107,35 @@ def _write_summary(
         writer.writerows(per_class)
 
 
+def _comparison_rows(original: DetailedMetrics, extended: DetailedMetrics) -> list[dict[str, object]]:
+    def classes(result: DetailedMetrics) -> tuple[ClassAP, ...]:
+        return (ClassAP(
+            0, "overall", result.overall.images, result.objects,
+            result.overall.map_50, result.map_75, result.overall.map_50_95,
+        ), *result.per_class)
+
+    rows = []
+    for before, after in zip(classes(original), classes(extended), strict=True):
+        if (before.class_id, before.images, before.objects) != (after.class_id, after.images, after.objects):
+            raise ValueError("The two evaluations have different validation support")
+        row: dict[str, object] = {"class_name": before.class_name, "images": before.images, "objects": before.objects}
+        for metric in ("ap_50", "ap_75", "ap_50_95"):
+            previous, current = getattr(before, metric), getattr(after, metric)
+            row[f"original_{metric}"] = previous
+            row[f"extended_{metric}"] = current
+            row[f"delta_{metric}"] = current - previous if previous is not None and current is not None else None
+        rows.append(row)
+    return rows
+
+
+def _postprocessing(model: FasterRCNN) -> dict[str, float | int]:
+    return {
+        "score_threshold": model.roi_heads.score_thresh,
+        "nms_threshold": model.roi_heads.nms_thresh,
+        "detections_per_image": model.roi_heads.detections_per_img,
+    }
+
+
 def run_evaluation(config: EvaluationConfig) -> DetailedMetrics:
     """Read every validation image, score predictions, and save the visual review."""
     if config.batch_size < 1 or config.examples_per_kind < 1 or not 0 <= config.score_threshold <= 1:
@@ -120,6 +152,8 @@ def run_evaluation(config: EvaluationConfig) -> DetailedMetrics:
     manifest_hash = sha256(config.manifest.read_bytes()).hexdigest()
     dataset = NEUDETDetectionDataset(config.dataset_dir, config.manifest, split="validation")
     model, checkpoint = load_checkpoint(config.checkpoint, manifest_hash, device)
+    if config.compare_to and checkpoint.get("dry_run"):
+        raise ValueError("Full-training comparison requires checkpoints from complete epochs")
     loader = DataLoader(dataset, batch_size=config.batch_size, shuffle=False, collate_fn=collate_detection)
 
     print(f"Evaluating {len(dataset)} validation images on {device} (checkpoint epoch {checkpoint['epoch']})", flush=True)
@@ -130,6 +164,24 @@ def run_evaluation(config: EvaluationConfig) -> DetailedMetrics:
         evaluator.add((image.shape[-1], image.shape[-2]), target, prediction)
         reviews.append(compare_image(filename, target, prediction, config.score_threshold))
     metrics = evaluator.compute_details()
+    comparison: dict[str, object] = {}
+    comparison_rows: list[dict[str, object]] = []
+    if config.compare_to:
+        postprocessing = _postprocessing(model)
+        del model
+        original_model, original = load_checkpoint(config.compare_to, manifest_hash, device)
+        if original.get("dry_run"):
+            raise ValueError("Full-training comparison requires checkpoints from complete epochs")
+        if _postprocessing(original_model) != postprocessing:
+            raise ValueError("Checkpoint postprocessing settings differ")
+        original_evaluator = CocoBoxEvaluator()
+        for image, target, prediction in infer_detections(original_model, loader, device):
+            original_evaluator.add((image.shape[-1], image.shape[-2]), target, prediction)
+        comparison_rows = _comparison_rows(original_evaluator.compute_details(), metrics)
+        comparison = {
+            "original_checkpoint": original, "postprocessing": postprocessing,
+            "batch_size": config.batch_size, "metrics": comparison_rows,
+        }
 
     output = config.output_dir
     plots = output / "visualizations"
@@ -152,7 +204,7 @@ def run_evaluation(config: EvaluationConfig) -> DetailedMetrics:
             "false_positives": len(review.false_positives),
         })
 
-    _write_summary(output, metrics, {
+    metadata = {
         "checkpoint": checkpoint,
         "dataset_dir": str(config.dataset_dir),
         "manifest": str(config.manifest),
@@ -168,7 +220,14 @@ def run_evaluation(config: EvaluationConfig) -> DetailedMetrics:
             "false_positives": sum(len(review.false_positives) for review in reviews),
             "examples": examples,
         },
-    })
+    }
+    if comparison_rows:
+        metadata["comparison"] = comparison
+        with (output / "comparison.csv").open("w", encoding="utf-8", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(comparison_rows[0]))
+            writer.writeheader()
+            writer.writerows(comparison_rows)
+    _write_summary(output, metrics, metadata)
     return metrics
 
 
@@ -178,6 +237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     parser.add_argument("--checkpoint", required=True, type=Path, help="Existing best.pt file")
+    parser.add_argument("--compare-to", type=Path, help="Original checkpoint to score on the same validation images")
     parser.add_argument("--dataset-dir", type=Path, default=Path("data/raw/NEU-DET"), help="Dataset root")
     parser.add_argument(
         "--manifest", type=Path, default=Path("data/processed/NEU-DET/splits/seed-42.json"),

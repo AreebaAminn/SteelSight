@@ -25,6 +25,8 @@ class EpochResult:
     duration_seconds: float
     peak_gpu_allocated_mib: float | None
     peak_gpu_reserved_mib: float | None
+    learning_rate: float | None = None
+    next_learning_rate: float | None = None
 
 
 @contextmanager
@@ -38,10 +40,11 @@ def _atomic_output(path: Path) -> Iterator[Path]:
         temporary.unlink(missing_ok=True)
 
 
-def save_best_checkpoint(
-    path: Path, model: FasterRCNN, optimizer: Optimizer, result: EpochResult, metadata: dict[str, object]
+def save_checkpoint(
+    path: Path, model: FasterRCNN, optimizer: Optimizer, result: EpochResult,
+    metadata: dict[str, object], training_state: dict[str, object],
 ) -> None:
-    """Replace the best checkpoint with model state, optimizer state, and run metadata."""
+    """Atomically save a complete epoch checkpoint, including continuation state."""
     checkpoint = {
         "format_version": 1,
         "model_state_dict": model.state_dict(),
@@ -51,6 +54,7 @@ def save_best_checkpoint(
         "best_score": result.val_map_50_95,
         "epoch_metrics": asdict(result),
         "metadata": metadata,
+        "training_state": training_state,
     }
     with _atomic_output(path) as temporary:
         torch.save(checkpoint, temporary)

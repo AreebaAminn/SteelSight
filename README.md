@@ -105,7 +105,8 @@ Each run writes to a new, Git-ignored directory under `artifacts/runs/` by defau
 
 | File | Contents |
 | --- | --- |
-| `best.pt` | Model and optimizer state for the best validation epoch, its metrics, and metadata including manifest hash, label mapping, seed, configuration, software versions, device, and Git revision |
+| `best.pt` | Best validation epoch in this run, including model, optimizer, scheduler, random states, and provenance |
+| `last.pt` | Latest completed epoch state for resuming training |
 | `history.csv` | Mean batch loss, both validation mAP values, elapsed training and validation time, and PyTorch peak allocated and reserved GPU memory for each epoch |
 | `train.log` | Run settings, per-epoch summaries, and best-checkpoint updates |
 | `curves.png` | Training loss and both validation mAP curves, generated when the run completes |
@@ -175,6 +176,30 @@ if ($LASTEXITCODE -eq 0) {
 The comparison checks training controls and epoch histories, then evaluates both selected checkpoints with the same COCO protocol. `comparison.csv` and `comparison.json` include overall and per-class AP@0.50, AP@0.75, AP@0.50:0.95, and two-stage minus one-stage deltas. `comparison.png` shows the localization-oriented AP metrics. `resources.csv` compares median and total epoch time, the longest epoch, and peak PyTorch allocated and reserved GPU memory. Epoch time includes validation. The median reduces the impact of the recorded baseline's unusually long sixth epoch, while total time still includes it.
 
 Two matched dry runs can exercise the report with their shared validation prefix. Their report is labeled `bounded_dry_run` and records its sample size. A full validation report requires two complete training histories on the fixed split. The CUDA setup reports a nondeterministic ROI Align backward kernel, so a single seed gives one paired result for the full experiment. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/stable/notes/randomness.html)
+
+## Extend Experiment B from epoch 10
+
+Experiment B's 10-epoch checkpoint achieved validation mAP@0.50 `0.692647`, mAP@0.75 `0.253470`, and mAP@0.50:0.95 `0.315655`. Crazing AP@0.75 was `0.015396`. The extension tests additional training at a lower learning rate, so interpret any change as the result of the combined duration and learning-rate policy.
+
+`--resume` restores model and SGD state from the selected checkpoint. It checks the architecture, class map, optimizer, trainable stages, and fixed manifest, and inherits batch size, seed, device, and stages when omitted. `--epochs` is the total target. Starting from epoch 10 with `--epochs 20` runs epochs 11 through 20. Use a fresh output directory for the extension. Its history records only the new epochs, `best.pt` selects the best new validation epoch, and `last.pt` retains the latest completed epoch.
+
+An explicit `--learning-rate` applies after optimizer restoration. Both the previous and starting rates appear in the log and checkpoint metadata. `--lr-scheduler plateau` halves the learning rate after three consecutive validation epochs without improvement in mAP@0.50:0.95, subject to a floor of `0.000001`. History records the rate used and the rate for the next epoch. Scheduler state is restored when the policy and current rate match the checkpoint. A newly configured scheduler or rate starts a fresh plateau monitor. `--early-stopping-patience 5` stops after five consecutive epochs without a new best in the current run. The default patience of zero allows the run to reach epoch 20. [PyTorch ReduceLROnPlateau](https://docs.pytorch.org/docs/stable/generated/torch.optim.lr_scheduler.ReduceLROnPlateau.html)
+
+The original checkpoint predates scheduler and RNG snapshots. On that resume, the trainer uses the recorded seed for training randomness and seed plus completed epoch for the shuffle. New checkpoints store the shuffle and Python, NumPy, and PyTorch RNG states for future resumes. The CUDA ROI Align backward kernel still limits exact numerical reproducibility. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/stable/notes/randomness.html)
+
+For a bounded check, append `--dry-run` and use a fresh preflight output directory. This executes epoch 11 with at most two train and two validation batches. Start the full extension explicitly from the project root in PowerShell.
+
+```powershell
+$original = 'artifacts/experiments/neudet-backbone-ablation/stages-2/best.pt'
+$extended = 'artifacts/experiments/neudet-backbone-ablation/stages-2-extended'
+.\.venv\Scripts\python.exe -m steelsight.detection.train --resume $original --epochs 20 --learning-rate 0.0003 --lr-scheduler plateau --output-dir $extended
+```
+
+After the extension, evaluate both checkpoints on the same 270 validation images and with identical detector postprocessing. The command saves `comparison.csv` and the comparison in `summary.json`, with AP@0.50, AP@0.75, and AP@0.50:0.95 deltas for the overall result and each defect class. Use the crazing row to assess tighter localization. The test images remain reserved for final evaluation.
+
+```powershell
+.\.venv\Scripts\python.exe -m steelsight.detection.evaluate --checkpoint "$extended/best.pt" --compare-to $original --output-dir "$extended/validation-comparison"
+```
 
 ## Repository layout
 

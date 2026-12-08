@@ -151,6 +151,10 @@ class CheckpointTests(TestCase):
 
 
 class TinyDetector(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.roi_heads = SimpleNamespace(score_thresh=0.05, nms_thresh=0.5, detections_per_img=100)
+
     def forward(self, images: list[Tensor]) -> list[DetectionTarget]:
         if self.training or torch.is_grad_enabled():
             raise AssertionError("Validation requires inference mode")
@@ -178,9 +182,14 @@ class ValidationRunTests(TestCase):
                 "splits": {"train": ["absent-train.jpg"], "validation": ["validated.jpg"], "test": ["absent-test.jpg"]}
             }), encoding="utf-8")
             output = root / "review"
-            config = EvaluationConfig(root / "best.pt", dataset, manifest, output, device="cpu", score_threshold=0.95)
+            config = EvaluationConfig(
+                root / "best.pt", dataset, manifest, output, device="cpu", score_threshold=0.95,
+                compare_to=root / "original.pt",
+            )
             with (
-                patch("steelsight.detection.evaluate.load_checkpoint", return_value=(TinyDetector(), {"epoch": 10})),
+                patch("steelsight.detection.evaluate.load_checkpoint", side_effect=[
+                    (TinyDetector(), {"epoch": 20}), (TinyDetector(), {"epoch": 10}),
+                ]) as load,
                 redirect_stdout(StringIO()),
             ):
                 results = run_evaluation(config)
@@ -193,6 +202,10 @@ class ValidationRunTests(TestCase):
             self.assertAlmostEqual(results.overall.map_50_95, 1.0)
             self.assertEqual(rows[0]["class_name"], "overall")
             self.assertEqual(len(rows), 7)
+            self.assertEqual([call.args[0] for call in load.call_args_list], [root / "best.pt", root / "original.pt"])
+            self.assertEqual(summary["comparison"]["original_checkpoint"]["epoch"], 10)
+            self.assertEqual(summary["comparison"]["metrics"][0]["delta_ap_75"], 0.0)
+            self.assertTrue((output / "comparison.csv").is_file())
             self.assertEqual(summary["visual_review"]["missed_boxes"], 1)
             example, = summary["visual_review"]["examples"]
             self.assertEqual(example["kind"], "missed")

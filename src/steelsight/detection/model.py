@@ -39,3 +39,12 @@ def build_detector(
     input_features = model.roi_heads.box_predictor.cls_score.in_features
     model.roi_heads.box_predictor = FastRCNNPredictor(input_features, NUM_CLASSES)
     return model
+
+
+def freeze_mobile_backbone(model: FasterRCNN, trainable_stages: int) -> None:
+    """Apply TorchVision's MobileNet stage boundaries to a restored detector."""
+    blocks = list(model.backbone.body.children())
+    starts = [0, *(index for index, block in enumerate(blocks) if getattr(block, "_is_cn", False)), len(blocks) - 1]
+    first_trainable = starts[-trainable_stages] if trainable_stages else len(blocks)
+    for index, block in enumerate(blocks):
+        block.requires_grad_(index >= first_trainable)
