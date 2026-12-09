@@ -201,6 +201,44 @@ After the extension, evaluate both checkpoints on the same 270 validation images
 .\.venv\Scripts\python.exe -m steelsight.detection.evaluate --checkpoint "$extended/best.pt" --compare-to $original --output-dir "$extended/validation-comparison"
 ```
 
+## Compare 320- and 640-pixel detector inputs
+
+The TorchVision MobileNetV3 320 FPN factory targets a 320-pixel short side and caps the long side at 640 pixels. A square NEU-DET image goes from 200 × 200 to 320 × 320. `--input-resolution 640` changes the short-side target, so the same image reaches 640 × 640. TorchVision scales the training boxes with the image and maps predictions back to original coordinates. The extra sampling points may help the detector place tighter boxes. The 640-pixel setting processes four times the input area using the same captured detail and model parameters. [TorchVision detector factory](https://github.com/pytorch/vision/blob/v0.26.0/torchvision/models/detection/faster_rcnn.py) · [TorchVision resize transform](https://github.com/pytorch/vision/blob/v0.26.0/torchvision/models/detection/transform.py)
+
+A fresh run defaults to 320. A resumed run inherits the checkpoint’s resolution, with 320 as the fallback for older checkpoints. An explicit `--input-resolution` overrides the inherited value. The long-side cap stays at 640 up to that target and increases to the target for larger inputs. Evaluation automatically restores the saved resize setting.
+
+Use the extended two-stage `best.pt`, which was saved at epoch 19. Start both arms from that exact file and restore its SGD and random-number generator states. Each arm gets five additional epochs, 20 through 24, at a fixed learning rate of `0.00015`, with batch size 1, seed 42, two trainable backbone stages, and zero early-stopping patience. The arms use the same 1,260 training and 270 validation images and the same proposal, confidence, and NMS settings. Keep the test split reserved for final evaluation. CUDA ROI Align backward can vary slightly despite the restored random streams. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/stable/notes/randomness.html)
+
+Run this bounded check from the project root in PowerShell. Each arm performs two optimizer updates and evaluates two validation images. The report calls this scope `bounded_dry_run`.
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$parent = 'artifacts/experiments/neudet-backbone-ablation/stages-2-extended/best.pt'
+$dry = 'artifacts/experiments/neudet-input-resolution/dry-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+foreach ($size in 320, 640) {
+    & $python -m steelsight.detection.train --resume $parent --epochs 24 --learning-rate 0.00015 --lr-scheduler none --input-resolution $size --dry-run --output-dir "$dry/$size"
+    if ($LASTEXITCODE -ne 0) { throw "Dry run failed at $size pixels" }
+}
+& $python -m steelsight.detection.compare_resolutions --reference-run "$dry/320" --candidate-run "$dry/640" --output-dir "$dry/comparison"
+```
+
+Run the full pair explicitly when ready. Each arm writes its own validation-selected `best.pt`, `last.pt`, `history.csv`, log, and plots under the Git-ignored experiment directory. For reruns, choose a fresh `$run` path.
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$parent = 'artifacts/experiments/neudet-backbone-ablation/stages-2-extended/best.pt'
+$run = 'artifacts/experiments/neudet-input-resolution'
+foreach ($size in 320, 640) {
+    & $python -m steelsight.detection.train --resume $parent --epochs 24 --learning-rate 0.00015 --lr-scheduler none --input-resolution $size --output-dir "$run/$size"
+    if ($LASTEXITCODE -ne 0) { throw "Training failed at $size pixels" }
+}
+& $python -m steelsight.detection.compare_resolutions --reference-run "$run/320" --candidate-run "$run/640" --output-dir "$run/comparison"
+```
+
+`comparison.csv` and `comparison.json` report COCO AP@0.50, AP@0.75, and AP@0.50:0.95 with deltas for the overall result and all six classes. Compare AP@0.75 first for crazing and rolled-in scale, then check the other categories and overall AP for regressions. The parent checkpoint’s AP@0.75 was `0.046322` for crazing, `0.207150` for rolled-in scale, and `0.454041` for patches. Measure the resolution effect using the two budget-matched arms.
+
+The JSON also records median training-only throughput, epoch wall time including validation, peak allocated and reserved GPU memory, parameter count and bytes, and serialized checkpoint bytes. Inference latency is the median of synchronized batch-one forward passes after five warmup passes. The timer covers the detector’s resize and postprocessing and excludes image decoding, device transfers, and COCO scoring. Use the full validation report for judging localization and run both arms on the same GPU under similar load when comparing speed.
+
 ## Repository layout
 
 | Path | Purpose |

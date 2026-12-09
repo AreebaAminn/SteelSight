@@ -274,6 +274,22 @@ class BaselineTests(TestCase):
         self.assertEqual(latest["metadata"]["resume"]["starting_learning_rate"], 0.0003)
         self.assertEqual(path.read_bytes(), original)
 
+    def test_cli_inherits_saved_resolution_and_accepts_an_explicit_override(self) -> None:
+        path = self.write_resume_source()
+        checkpoint = torch.load(path, weights_only=True)
+        settings = checkpoint["metadata"]["configuration"]
+        args = ["--resume", str(path), "--epochs", "11", "--dry-run"]
+        for recorded, override, expected in ((None, [], 320), (640, [], 640), (320, ["--input-resolution", "640"], 640)):
+            with self.subTest(recorded=recorded, override=override):
+                if recorded is None:
+                    settings.pop("input_resolution", None)
+                else:
+                    settings["input_resolution"] = recorded
+                torch.save(checkpoint, path)
+                with patch("steelsight.detection.train.run_training") as run:
+                    self.assertEqual(main(args + override), 0)
+                self.assertEqual(run.call_args.args[0].input_resolution, expected)
+
     def test_resume_rejects_changed_stage_or_manifest_before_model_build(self) -> None:
         parent = read_resume_checkpoint(self.write_resume_source())
         config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=20, device="cpu", trainable_backbone_stages=2)

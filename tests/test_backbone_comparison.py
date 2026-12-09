@@ -2,6 +2,7 @@
 
 import csv
 import json
+from dataclasses import replace
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
@@ -18,6 +19,7 @@ try:
 
     from steelsight.data.detection import CLASS_TO_ID, DetectionTarget
     from steelsight.detection.compare_backbones import read_training_run, run_comparison, validate_controls
+    from steelsight.detection.compare_resolutions import WARMUP_PASSES, compare_resolutions, validate_resolution_pair
     from steelsight.detection.model import ARCHITECTURE
     from steelsight.detection.reporting import EpochResult, write_history
 except ModuleNotFoundError as error:
@@ -55,7 +57,10 @@ class BackboneComparisonTests(TestCase):
             "train": ["absent-train.jpg"], "validation": ["validation.jpg"], "test": ["absent-test.jpg"],
         }}), encoding="utf-8")
 
-    def write_run(self, name: str, stages: int, *, seed: int = 42, dry_run: bool = False) -> Path:
+    def write_run(
+        self, name: str, stages: int, *, seed: int = 42, dry_run: bool = False,
+        resolution: int | None = None, parent_hash: str = "same-parent",
+    ) -> Path:
         directory = self.root / name
         directory.mkdir()
         settings = {
@@ -67,12 +72,20 @@ class BackboneComparisonTests(TestCase):
         history = [EpochResult(1, 1, 1, 1.0, 0.3, 0.2, 3.0, None, None)]
         if not dry_run:
             history.append(EpochResult(2, 1, 1, 0.8, 0.5, 0.4, 5.0, None, None))
+        resume_metadata = {}
+        if resolution is not None:
+            settings.update(input_resolution=resolution, epochs=21, lr_scheduler="none", early_stopping_patience=0)
+            resume_metadata = {"start_epoch": 20, "rng_restored": True,
+                               "resume": {"sha256": parent_hash, "completed_epoch": 19}}
+            history = [replace(row, epoch=row.epoch + 19, learning_rate=0.001, next_learning_rate=0.001,
+                               training_duration_seconds=2.0) for row in history]
         best = history[-1]
         write_history(directory / "history.csv", history)
         torch.save({
             "format_version": 1, "epoch": best.epoch, "best_score": best.val_map_50_95,
             "selection_metric": "val_map_50_95",
             "metadata": {
+                **resume_metadata,
                 "configuration": settings, "effective_epochs": len(history),
                 "max_batches_per_split_per_epoch": 2 if dry_run else None,
                 "manifest_sha256": sha256(self.manifest.read_bytes()).hexdigest(),
@@ -104,9 +117,7 @@ class BackboneComparisonTests(TestCase):
         with self.assertRaisesRegex(ValueError, "complete history"):
             read_training_run(directory, expected_stages=2)
 
-    def test_reports_ap75_improvement_and_history_costs_on_validation_only(self) -> None:
-        if find_spec("pycocotools") is None or find_spec("matplotlib") is None:
-            self.skipTest("Backbone report requires the train extra")
+    def write_validation(self) -> None:
         images = self.dataset / "IMAGES"
         annotations = self.dataset / "ANNOTATIONS"
         images.mkdir(parents=True)
@@ -118,6 +129,11 @@ class BackboneComparisonTests(TestCase):
             "<object><name>crazing</name><bndbox><xmin>1</xmin><ymin>1</ymin><xmax>10</xmax>"
             "<ymax>10</ymax></bndbox></object></annotation>", encoding="utf-8",
         )
+
+    def test_reports_ap75_improvement_and_history_costs_on_validation_only(self) -> None:
+        if find_spec("pycocotools") is None or find_spec("matplotlib") is None:
+            self.skipTest("Backbone report requires the train extra")
+        self.write_validation()
         baseline = self.write_run("baseline", 1)
         experiment = self.write_run("experiment", 2)
         original_checkpoints = [(run / "best.pt").read_bytes() for run in (baseline, experiment)]
@@ -144,3 +160,38 @@ class BackboneComparisonTests(TestCase):
         self.assertTrue((output / "comparison.csv").is_file())
         with Image.open(output / "comparison.png") as plot:
             self.assertEqual(plot.format, "PNG")
+
+    def test_resolution_pair_rejects_mismatched_parent_and_backbone_comparison_rejects_resize(self) -> None:
+        reference = read_training_run(self.write_run("ref", 2, resolution=320), expected_stages=2)
+        candidate = read_training_run(self.write_run("candidate", 2, resolution=640, parent_hash="other"), expected_stages=2)
+        with self.assertRaisesRegex(ValueError, "same parent checkpoint"):
+            validate_resolution_pair(reference, candidate)
+        with self.assertRaisesRegex(ValueError, "input_resolution"):
+            validate_controls(reference, candidate)
+
+    def test_resolution_report_measures_both_arms_and_reuses_validation_only(self) -> None:
+        if find_spec("pycocotools") is None:
+            self.skipTest("Resolution report requires the train extra")
+        self.write_validation()
+        reference = self.write_run("ref", 2, resolution=320, dry_run=True)
+        candidate = self.write_run("candidate", 2, resolution=640, dry_run=True)
+        left, right = TinyDetector(7.3).eval(), TinyDetector(10.0).eval()
+        output = self.root / "resolution-report"
+        with patch("steelsight.detection.compare_resolutions.load_checkpoint", side_effect=[
+            (left, {"epoch": 20, "input_resolution": 320}), (right, {"epoch": 20, "input_resolution": 640}),
+        ]):
+            compare_resolutions(reference, candidate, self.dataset, self.manifest, output, torch.device("cpu"))
+
+        self.assertEqual((left.images_seen, right.images_seen), (WARMUP_PASSES + 1,) * 2)
+        report = json.loads((output / "comparison.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["scope"], "bounded_dry_run")
+        self.assertEqual(report["epochs"], [20])
+        self.assertEqual(report["parent"]["completed_epoch"], 19)
+        self.assertEqual(len(report["ap"]), 7)
+        self.assertAlmostEqual(report["ap"][1]["delta_ap_75"], 1.0)
+        self.assertIsNone(report["ap"][2]["delta_ap_75"])
+        resources = report["candidate"]["resources"]
+        self.assertEqual(resources["median_training_images_per_second"], 0.5)
+        self.assertEqual(resources["inference_images_timed"], 1)
+        self.assertGreater(resources["median_inference_ms"], 0)
+        self.assertTrue((output / "comparison.csv").is_file())

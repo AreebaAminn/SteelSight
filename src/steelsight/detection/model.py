@@ -1,5 +1,7 @@
 """Construct the SteelSight Faster R-CNN detector for training or checkpoint loading."""
 
+from collections.abc import Mapping
+
 from torch.nn import BatchNorm2d
 from torchvision.models.detection import (
     FasterRCNN,
@@ -15,6 +17,23 @@ WEIGHTS = FasterRCNN_MobileNet_V3_Large_320_FPN_Weights.COCO_V1
 TRAINABLE_BACKBONE_LAYERS = 1
 MAX_TRAINABLE_BACKBONE_STAGES = 6
 ARCHITECTURE = "fasterrcnn_mobilenet_v3_large_320_fpn"
+DEFAULT_INPUT_RESOLUTION = 320
+DEFAULT_MAX_INPUT_SIZE = 640
+
+
+def checkpoint_input_resolution(metadata: Mapping[str, object]) -> int:
+    """Read the short-side target, using the factory default for legacy checkpoints."""
+    settings = metadata.get("configuration")
+    size = settings.get("input_resolution", DEFAULT_INPUT_RESOLUTION) if isinstance(settings, dict) else DEFAULT_INPUT_RESOLUTION
+    if type(size) is not int or size < 1:
+        raise ValueError("Checkpoint input resolution must be a positive integer")
+    return size
+
+
+def configure_input_resolution(model: FasterRCNN, size: int) -> None:
+    """Set the short-side target and allow a square image to reach that size."""
+    model.transform.min_size = (size,)
+    model.transform.max_size = max(DEFAULT_MAX_INPUT_SIZE, size)
 
 
 def build_detector(

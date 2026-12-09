@@ -27,6 +27,7 @@ class EpochResult:
     peak_gpu_reserved_mib: float | None
     learning_rate: float | None = None
     next_learning_rate: float | None = None
+    training_duration_seconds: float | None = None
 
 
 @contextmanager

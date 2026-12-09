@@ -17,7 +17,7 @@ try:
     from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 
     from steelsight.data.detection import CLASS_TO_ID, NEUDETTrainingDataset
-    from steelsight.detection.model import build_detector
+    from steelsight.detection.model import build_detector, configure_input_resolution
     from steelsight.detection.smoke import main
 except ModuleNotFoundError as error:
     if error.name not in {"torch", "torchvision"}:
@@ -142,6 +142,24 @@ class DetectionDatasetTests(TestCase):
 
 
 class DetectorTests(TestCase):
+    def test_input_resize_scales_images_and_boxes_and_maps_predictions_back(self) -> None:
+        model = build_detector(pretrained=False).eval()
+        image = torch.zeros((3, 200, 200))
+        boxes = torch.tensor([[10.0, 20.0, 30.0, 40.0]])
+        self.assertEqual((model.transform.min_size, model.transform.max_size), ((320,), 640))
+
+        for resolution in (320, 640):
+            with self.subTest(resolution=resolution):
+                if resolution == 640:
+                    configure_input_resolution(model, resolution)
+                images, targets = model.transform([image], [{"boxes": boxes}])
+                self.assertEqual(images.image_sizes, [(resolution, resolution)])
+                self.assertEqual(tuple(images.tensors.shape), (1, 3, resolution, resolution))
+                assert targets is not None
+                torch.testing.assert_close(targets[0]["boxes"], boxes * (resolution / 200))
+                restored = model.transform.postprocess(targets, images.image_sizes, [(200, 200)])
+                torch.testing.assert_close(restored[0]["boxes"], boxes)
+
     def test_loads_coco_weights_and_replaces_the_predictor(self) -> None:
         old_predictor = FastRCNNPredictor(16, 91)
         original = SimpleNamespace(roi_heads=SimpleNamespace(box_predictor=old_predictor))

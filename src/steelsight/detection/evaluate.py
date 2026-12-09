@@ -20,7 +20,14 @@ from torchvision.models.detection import FasterRCNN
 from steelsight.data.detection import CLASS_TO_ID, NEUDETDetectionDataset
 from steelsight.detection.engine import collate_detection
 from steelsight.detection.evaluation import ClassAP, CocoBoxEvaluator, DetailedMetrics, infer_detections
-from steelsight.detection.model import ARCHITECTURE, build_detector
+from steelsight.detection.model import (
+    ARCHITECTURE,
+    DEFAULT_INPUT_RESOLUTION,
+    DEFAULT_MAX_INPUT_SIZE,
+    build_detector,
+    checkpoint_input_resolution,
+    configure_input_resolution,
+)
 from steelsight.detection.review import (
     ID_TO_CLASS,
     MATCH_IOU,
@@ -71,7 +78,10 @@ def load_checkpoint(
             os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", workspace_config)
         torch.backends.cudnn.benchmark = False
         torch.use_deterministic_algorithms(True, warn_only=True)
+    input_resolution = checkpoint_input_resolution(metadata)
     model = build_detector(pretrained=False)
+    if input_resolution != DEFAULT_INPUT_RESOLUTION:
+        configure_input_resolution(model, input_resolution)
     model.load_state_dict(state)
     model.to(device).eval()
     settings = metadata.get("configuration")
@@ -80,6 +90,8 @@ def load_checkpoint(
         "sha256": sha256(checkpoint_path.read_bytes()).hexdigest(),
         "epoch": checkpoint.get("epoch"),
         "architecture": metadata["architecture"],
+        "input_resolution": input_resolution,
+        "max_input_size": max(DEFAULT_MAX_INPUT_SIZE, input_resolution),
         "recorded_epoch_metrics": checkpoint.get("epoch_metrics"),
         "dry_run": settings.get("dry_run", False) if isinstance(settings, dict) else False,
     }
@@ -107,7 +119,10 @@ def _write_summary(
         writer.writerows(per_class)
 
 
-def _comparison_rows(original: DetailedMetrics, extended: DetailedMetrics) -> list[dict[str, object]]:
+def comparison_rows(
+    original: DetailedMetrics, extended: DetailedMetrics, *, prefixes: tuple[str, str] = ("original", "extended"),
+) -> list[dict[str, object]]:
+    """Build paired AP rows and require identical class and image support."""
     def classes(result: DetailedMetrics) -> tuple[ClassAP, ...]:
         return (ClassAP(
             0, "overall", result.overall.images, result.objects,
@@ -121,14 +136,15 @@ def _comparison_rows(original: DetailedMetrics, extended: DetailedMetrics) -> li
         row: dict[str, object] = {"class_name": before.class_name, "images": before.images, "objects": before.objects}
         for metric in ("ap_50", "ap_75", "ap_50_95"):
             previous, current = getattr(before, metric), getattr(after, metric)
-            row[f"original_{metric}"] = previous
-            row[f"extended_{metric}"] = current
+            row[f"{prefixes[0]}_{metric}"] = previous
+            row[f"{prefixes[1]}_{metric}"] = current
             row[f"delta_{metric}"] = current - previous if previous is not None and current is not None else None
         rows.append(row)
     return rows
 
 
-def _postprocessing(model: FasterRCNN) -> dict[str, float | int]:
+def detector_postprocessing(model: FasterRCNN) -> dict[str, float | int]:
+    """Read the detector's evaluation-time filtering settings."""
     return {
         "score_threshold": model.roi_heads.score_thresh,
         "nms_threshold": model.roi_heads.nms_thresh,
@@ -165,22 +181,22 @@ def run_evaluation(config: EvaluationConfig) -> DetailedMetrics:
         reviews.append(compare_image(filename, target, prediction, config.score_threshold))
     metrics = evaluator.compute_details()
     comparison: dict[str, object] = {}
-    comparison_rows: list[dict[str, object]] = []
+    paired_rows: list[dict[str, object]] = []
     if config.compare_to:
-        postprocessing = _postprocessing(model)
+        postprocessing = detector_postprocessing(model)
         del model
         original_model, original = load_checkpoint(config.compare_to, manifest_hash, device)
         if original.get("dry_run"):
             raise ValueError("Full-training comparison requires checkpoints from complete epochs")
-        if _postprocessing(original_model) != postprocessing:
+        if detector_postprocessing(original_model) != postprocessing:
             raise ValueError("Checkpoint postprocessing settings differ")
         original_evaluator = CocoBoxEvaluator()
         for image, target, prediction in infer_detections(original_model, loader, device):
             original_evaluator.add((image.shape[-1], image.shape[-2]), target, prediction)
-        comparison_rows = _comparison_rows(original_evaluator.compute_details(), metrics)
+        paired_rows = comparison_rows(original_evaluator.compute_details(), metrics)
         comparison = {
             "original_checkpoint": original, "postprocessing": postprocessing,
-            "batch_size": config.batch_size, "metrics": comparison_rows,
+            "batch_size": config.batch_size, "metrics": paired_rows,
         }
 
     output = config.output_dir
@@ -221,12 +237,12 @@ def run_evaluation(config: EvaluationConfig) -> DetailedMetrics:
             "examples": examples,
         },
     }
-    if comparison_rows:
+    if paired_rows:
         metadata["comparison"] = comparison
         with (output / "comparison.csv").open("w", encoding="utf-8", newline="") as file:
-            writer = csv.DictWriter(file, fieldnames=list(comparison_rows[0]))
+            writer = csv.DictWriter(file, fieldnames=list(paired_rows[0]))
             writer.writeheader()
-            writer.writerows(comparison_rows)
+            writer.writerows(paired_rows)
     _write_summary(output, metrics, metadata)
     return metrics
 

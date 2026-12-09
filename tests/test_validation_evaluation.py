@@ -148,6 +148,27 @@ class CheckpointTests(TestCase):
         self.assertFalse(destination.training)
         self.assertEqual(details["epoch"], 10)
         self.assertEqual(details["sha256"], sha256(original).hexdigest())
+        self.assertEqual(details["input_resolution"], 320)
+
+    def test_rebuilds_detector_with_checkpoint_resolution(self) -> None:
+        model = nn.Linear(1, 1)
+        model.transform = SimpleNamespace(min_size=(320,), max_size=640)
+        metadata = {
+            "architecture": ARCHITECTURE, "class_to_id": {"background": 0, **CLASS_TO_ID},
+            "manifest_sha256": "fixture-hash", "evaluation_split": "validation",
+            "configuration": {"input_resolution": 640},
+        }
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "best.pt"
+            torch.save({"format_version": 1, "metadata": metadata, "model_state_dict": model.state_dict()}, path)
+            with patch("steelsight.detection.evaluate.build_detector", return_value=model):
+                restored, details = load_checkpoint(path, "fixture-hash", torch.device("cpu"))
+                self.assertEqual(restored.transform.min_size, (640,))
+                self.assertEqual((details["input_resolution"], details["max_input_size"]), (640, 640))
+                metadata["configuration"]["input_resolution"] = 0
+                torch.save({"format_version": 1, "metadata": metadata, "model_state_dict": model.state_dict()}, path)
+                with self.assertRaisesRegex(ValueError, "positive integer"):
+                    load_checkpoint(path, "fixture-hash", torch.device("cpu"))
 
 
 class TinyDetector(nn.Module):

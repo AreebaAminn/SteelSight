@@ -28,10 +28,14 @@ from steelsight.detection.engine import collate_detection, train_batch
 from steelsight.detection.evaluation import evaluate
 from steelsight.detection.model import (
     ARCHITECTURE,
+    DEFAULT_INPUT_RESOLUTION,
+    DEFAULT_MAX_INPUT_SIZE,
     MAX_TRAINABLE_BACKBONE_STAGES,
     TRAINABLE_BACKBONE_LAYERS,
     WEIGHTS,
     build_detector,
+    checkpoint_input_resolution,
+    configure_input_resolution,
     freeze_mobile_backbone,
 )
 from steelsight.detection.reporting import EpochResult, plot_history, save_checkpoint, write_history
@@ -58,11 +62,14 @@ class TrainingConfig:
     trainable_backbone_stages: int = TRAINABLE_BACKBONE_LAYERS
     lr_scheduler: str = "none"
     early_stopping_patience: int = 0
+    input_resolution: int = DEFAULT_INPUT_RESOLUTION
 
 
 def _validate_config(config: TrainingConfig) -> None:
     if config.epochs < 1 or config.batch_size < 1:
         raise ValueError("Epochs and batch size must be positive integers")
+    if type(config.input_resolution) is not int or config.input_resolution < 1:
+        raise ValueError("Input resolution must be a positive integer")
     if not isfinite(config.learning_rate) or config.learning_rate <= 0:
         raise ValueError("Learning rate must be positive and finite")
     if not 0 <= config.seed < 2**32:
@@ -159,6 +166,7 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
         metadata["resume"] = {
             "path": str(resume.path.resolve()), "sha256": resume.sha256, "completed_epoch": resume.epoch,
             "previous_learning_rate": resume.learning_rate, "starting_learning_rate": config.learning_rate,
+            "previous_input_resolution": checkpoint_input_resolution(resume.metadata),
         }
 
     train_data = NEUDETDetectionDataset(config.dataset_dir, config.manifest, split="train")
@@ -184,6 +192,8 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
     else:
         torch.hub.set_dir(str(config.weights_cache.resolve()))
         model = build_detector(trainable_backbone_stages=config.trainable_backbone_stages).to(device)
+    if config.input_resolution != DEFAULT_INPUT_RESOLUTION:
+        configure_input_resolution(model, config.input_resolution)
     optimizer = torch.optim.SGD(
         (parameter for parameter in model.parameters() if parameter.requires_grad), lr=config.learning_rate
     )
@@ -221,6 +231,8 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
     _report(output, f"Run directory: {output}")
     _report(output, f"Device: {metadata['device']} | batch size {config.batch_size} | seed {config.seed}")
     _report(output, f"Manifest: {config.manifest} | {len(train_data)} train, {len(validation_data)} validation")
+    long_side = max(DEFAULT_MAX_INPUT_SIZE, config.input_resolution)
+    _report(output, f"Detector resize: short side {config.input_resolution} px | long-side cap {long_side} px")
     if config.dry_run:
         _report(output, f"Dry run: one epoch with up to {limit} train and {limit} validation batches")
 
@@ -254,6 +266,9 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
             train_loss += float(loss.item())
             train_batches += 1
         optimizer.zero_grad(set_to_none=True)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        training_duration = perf_counter() - started
         metrics = evaluate(model, islice(validation_loader, limit), device)
 
         allocated = reserved = None
@@ -277,6 +292,7 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
             peak_gpu_reserved_mib=reserved,
             learning_rate=learning_rate,
             next_learning_rate=next_lr,
+            training_duration_seconds=training_duration,
         )
         history.append(result)
         memory = "CPU run"
@@ -332,6 +348,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--lr-scheduler", choices=("none", "plateau"), help="Optional validation mAP plateau scheduler")
     parser.add_argument("--early-stopping-patience", type=int, default=0, help="Epochs without a new best mAP (0 disables)")
     parser.add_argument("--dry-run", action="store_true", help="Run one epoch with at most two batches per split")
+    parser.add_argument("--input-resolution", type=int, help="Short-side resize target in pixels (fresh run: 320; otherwise inherited)")
     parser.add_argument(
         "--trainable-backbone-stages", type=int, choices=range(MAX_TRAINABLE_BACKBONE_STAGES + 1),
         help="Final MobileNet stages to train (fresh run: 1; otherwise inherited)",
@@ -347,6 +364,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             defaults.update({name: saved.get(name, default) for name, default in defaults.items()})
         defaults["trainable_backbone_stages"] = resume.metadata.get("trainable_backbone_layers") if resume else TRAINABLE_BACKBONE_LAYERS
         defaults["learning_rate"] = resume.learning_rate if resume else 0.001
+        defaults["input_resolution"] = checkpoint_input_resolution(resume.metadata) if resume else DEFAULT_INPUT_RESOLUTION
         for name, default in defaults.items():
             if options[name] is None:
                 options[name] = default

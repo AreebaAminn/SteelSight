@@ -14,6 +14,8 @@ The NEU-DET split command writes `data/processed/NEU-DET/splits/seed-42.json`. T
 
 The baseline reads the existing train and validation lists and records the manifest SHA-256 in the checkpoint. Resumption checks the original hash before starting another epoch. Detailed validation and checkpoint comparison check the saved hash and use the validation list. Reserve test images and annotations for final evaluation.
 
+The 320- and 640-pixel experiment reads the same image and annotation pairs from the fixed split. TorchVision resizes images and training boxes in memory and returns predictions in original image coordinates. The configured resolution belongs to the model checkpoint metadata.
+
 Record each dataset’s source, upstream release or checksum, license, annotation schema, class mapping, and grouping identifiers where available. Reference images and annotations by stable IDs or relative paths. Record the source version, code revision, and configuration used to produce each derived version. Keep split membership with the versioned data and reference it from experiment records.
 
 Git tracks this guide. Dataset files, derived data, and local manifests stay in dataset storage. Use `artifacts/` or configured external storage for run outputs such as checkpoints, predictions, and reports.

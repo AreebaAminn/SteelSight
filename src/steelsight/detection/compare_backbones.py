@@ -22,6 +22,7 @@ from steelsight.data.detection import NEUDETDetectionDataset
 from steelsight.detection.engine import collate_detection
 from steelsight.detection.evaluate import load_checkpoint
 from steelsight.detection.evaluation import ClassAP, CocoBoxEvaluator, DetailedMetrics, infer_detections
+from steelsight.detection.model import checkpoint_input_resolution
 from steelsight.detection.reporting import EpochResult
 
 SETTINGS = ("dataset_dir", "epochs", "batch_size", "learning_rate", "seed", "device", "dry_run")
@@ -90,13 +91,20 @@ def read_training_run(directory: Path, expected_stages: int) -> TrainingRun:
                 duration_seconds=float(row["duration_seconds"]),
                 peak_gpu_allocated_mib=optional_float(row["peak_gpu_allocated_mib"]),
                 peak_gpu_reserved_mib=optional_float(row["peak_gpu_reserved_mib"]),
+                learning_rate=optional_float(row.get("learning_rate", "")),
+                next_learning_rate=optional_float(row.get("next_learning_rate", "")),
+                training_duration_seconds=optional_float(row.get("training_duration_seconds", "")),
             ) for row in csv.DictReader(file))
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{directory}: invalid history.csv: {error}") from error
 
-    effective_epochs = 1 if dry_run else epochs
+    start_epoch = metadata.get("start_epoch", 1)
+    if type(start_epoch) is not int or not 1 <= start_epoch <= epochs:
+        raise ValueError(f"{directory}: invalid starting epoch")
+    end_epoch = start_epoch if dry_run else epochs
+    effective_epochs = end_epoch - start_epoch + 1
     recorded_epochs = [row.epoch for row in history]
-    if metadata.get("effective_epochs") != effective_epochs or recorded_epochs != list(range(1, effective_epochs + 1)):
+    if metadata.get("effective_epochs") != effective_epochs or recorded_epochs != list(range(start_epoch, end_epoch + 1)):
         raise ValueError(f"{directory}: expected a complete history of {effective_epochs} epochs")
     if any(not isfinite(row.duration_seconds) or row.duration_seconds <= 0 for row in history):
         raise ValueError(f"{directory}: epoch durations must be positive and finite")
@@ -110,7 +118,7 @@ def read_training_run(directory: Path, expected_stages: int) -> TrainingRun:
     return TrainingRun(directory, metadata, settings, best.epoch, batch_size, batch_limit, history)
 
 
-def validate_controls(baseline: TrainingRun, experiment: TrainingRun) -> None:
+def validate_controls(baseline: TrainingRun, experiment: TrainingRun, *, vary_resolution: bool = False) -> None:
     """Require like-for-like training, software, hardware, and evaluation controls."""
     changed = [key for key in SETTINGS if baseline.settings[key] != experiment.settings[key]]
     changed.extend(
@@ -119,6 +127,8 @@ def validate_controls(baseline: TrainingRun, experiment: TrainingRun) -> None:
     )
     if baseline.batch_limit != experiment.batch_limit:
         changed.append("max_batches_per_split_per_epoch")
+    if not vary_resolution and checkpoint_input_resolution(baseline.metadata) != checkpoint_input_resolution(experiment.metadata):
+        changed.append("input_resolution")
     if changed:
         raise ValueError(f"Runs differ in controlled settings: {', '.join(changed)}")
 
@@ -150,7 +160,7 @@ def evaluate_run(
     for image, target, prediction in infer_detections(model, islice(loader, run.batch_limit), device):
         evaluator.add((image.shape[-1], image.shape[-2]), target, prediction)
     metrics = evaluator.compute_details()
-    if metrics.overall.images != run.history[run.best_epoch - 1].validation_images:
+    if metrics.overall.images != run.history[0].validation_images:
         raise RuntimeError(f"{run.directory}: comparison image count disagrees with training history")
     return RunEvaluation(metrics, checkpoint, postprocessing)
 
