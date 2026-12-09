@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 ULTRALYTICS_VERSION = "8.4.231"
 WEIGHTS = Path("artifacts/yolo/pretrained/yolo26n.pt")
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt"
+WEIGHTS_SHA256 = "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"
 
 
 def load_yolo(checkpoint: Path) -> YOLO:

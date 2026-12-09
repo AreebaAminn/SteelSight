@@ -20,6 +20,8 @@ The YOLO26n workflow checks the original manifest checksum and all 1,800 filenam
 
 The YOLO26n diagnostic found one exact repeated `patches` label in the training image `patches_198.jpg` and zero exact repeated rows in validation. The XML and exported text file retain both occurrences. Ultralytics 8.4.231 kept one occurrence in its training cache. The [diagnostic report](../docs/experiments/neudet-yolo26n-diagnostic.md) records the coordinates and the validation conversion audit.
 
+The cosine-40 recipe uses the same checksummed manifest and label export. Its training augmentations operate in memory on decoded images and box coordinates. Common COCO comparisons use the original validation JPEGs and XML-derived boxes for both YOLO runs and the Faster R-CNN references.
+
 Record each dataset’s source, upstream release or checksum, license, annotation schema, class mapping, and grouping identifiers where available. Reference images and annotations by stable IDs or relative paths. Record the source version, code revision, and configuration used to produce each derived version. Keep split membership with the versioned data and reference it from experiment records.
 
 Git tracks this guide. Dataset files, derived data, and local manifests stay in dataset storage. Use `artifacts/` or configured external storage for run outputs such as checkpoints, predictions, and reports.

@@ -18,9 +18,11 @@ try:
 
     from steelsight.data.detection import CLASS_TO_ID, NEUDETDetectionDataset
     from steelsight.detection.evaluate import comparison_rows
-    from steelsight.detection.evaluation import CocoBoxEvaluator
-    from steelsight.yolo.data import CLASS_NAMES, export_dataset, fixed_membership, smoke_filenames, validate_membership, yolo_label
-    from steelsight.yolo.evaluate import WARMUP_PASSES, evaluate_yolo, main, prediction_to_coco, score_validation
+    from steelsight.detection.evaluation import CocoBoxEvaluator, DetailedMetrics, ValidationMetrics
+    from steelsight.yolo.data import (
+        CLASS_NAMES, MANIFEST_SHA256, export_dataset, fixed_membership, smoke_filenames, validate_membership, yolo_label,
+    )
+    from steelsight.yolo.evaluate import WARMUP_PASSES, evaluate_yolo, main, prediction_to_coco, run_evaluation, score_validation
 except ModuleNotFoundError as error:
     if error.name not in {"torch", "torchvision", "numpy"}:
         raise
@@ -132,6 +134,38 @@ class YoloDataTests(TestCase):
                 with self.subTest(cutoff=cutoff), self.assertRaisesRegex(ValueError, "confidence"):
                     evaluate_yolo(self.root / "missing.pt", 320, dataset, [0], torch.device("cpu"), confidence=cutoff)
             load.assert_not_called()
+
+    def test_yolo_comparison_scores_both_checkpoints_with_identical_images_and_confidence(self) -> None:
+        candidate, reference = self.root / "candidate", self.root / "reference"
+        for run in (candidate, reference):
+            weights = run / "ultralytics" / "weights"
+            weights.mkdir(parents=True)
+            state = run.name.encode()
+            (weights / "best.pt").write_bytes(state)
+            (run / "training.json").write_text(json.dumps({
+                "manifest_sha256": MANIFEST_SHA256, "class_names": list(CLASS_NAMES),
+                "dataset_dir": str(self.dataset.resolve()), "training_settings": {"imgsz": 320},
+                "scope": "full_training", "checkpoint": {"sha256": sha256(state).hexdigest()},
+            }), encoding="utf-8")
+        metrics = DetailedMetrics(overall=ValidationMetrics(0.3, 0.2, 1), map_75=0.2, objects=1, per_class=())
+        report_dir = self.root / "comparison"
+        with (
+            patch("steelsight.yolo.evaluate.device_info", return_value={}),
+            patch("steelsight.yolo.evaluate.fixed_membership", return_value={"validation": ("val.jpg",)}),
+            patch("steelsight.yolo.evaluate.evaluate_yolo", return_value=(metrics, {"score_threshold": 0.001})) as score,
+        ):
+            run_evaluation(candidate, self.dataset, self.manifest, report_dir, torch.device("cpu"), [],
+                           smoke=False, confidence=0.001, compare_yolo_run=reference)
+        candidate_call, reference_call = score.call_args_list
+        self.assertEqual(candidate_call.args[0], candidate / "ultralytics" / "weights" / "best.pt")
+        self.assertEqual(reference_call.args[0], reference / "ultralytics" / "weights" / "best.pt")
+        self.assertEqual(candidate_call.args[1:], reference_call.args[1:])
+        self.assertEqual(candidate_call.kwargs, reference_call.kwargs)
+        self.assertEqual(reference_call.kwargs["confidence"], 0.001)
+        self.assertTrue((report_dir / "comparison-yolo.csv").is_file())
+        result = json.loads((report_dir / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["yolo26n_comparison"]["checkpoint_path"], str(reference_call.args[0].resolve()))
+        self.assertEqual(result["yolo26n_comparison"]["rows"][0]["delta_ap_50_95"], 0.0)
 
     def test_evaluation_passes_cutoff_to_predict_and_records_it(self) -> None:
         dataset = NEUDETDetectionDataset(self.dataset, self.manifest, "validation")

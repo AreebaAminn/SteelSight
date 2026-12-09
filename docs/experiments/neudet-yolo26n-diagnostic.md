@@ -59,3 +59,25 @@ foreach ($cutoff in '0.001', '0.01', '0.05', '0.10') {
     if ($LASTEXITCODE -ne 0) { throw "Validation failed for confidence $cutoff" }
 }
 ```
+
+## Milestone 11 cosine-40 experiment
+
+The `cosine-40` recipe tests the combined effect of a longer fine-tuning budget, decaying learning rate, and mild grayscale augmentation on ranked detection and localization. Its augmentation values are fixed at horizontal flip `0.5`, translation `0.05`, scale `0.10`, and value jitter `0.05`. Hue, saturation, mosaic, mixup, cutmix, and multiscale are disabled. Training starts from the original `yolo26n.pt` release with SHA-256 `9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef`, using the existing 1,260/270 train and validation images. Training uses 320-pixel inputs, 40 epochs, FP32, batch size and nominal batch size 1, seed 42, and SGD with base LR `0.001`. Warmup lasts one epoch with bias LR starting at zero. Cosine decay targets `0.0001` at the schedule endpoint. The trainer records the epoch of the checkpoint selected by Ultralytics validation fitness. [Ultralytics training parameters](https://docs.ultralytics.com/modes/train/)
+
+### Bounded CUDA verification
+
+The RTX 3050 Ti Laptop GPU completed two epochs on six training images with six validation images and selected epoch 2. The recorded epoch-end learning rates were `0.000833333` and `0.00055` across all SGD groups. These values apply to the two-epoch smoke horizon. Peak training GPU allocation was **158.35 MiB**, with **182 MiB** reserved. The checkpoint was **5,417,285 bytes** and the run produced native curves. Shared COCO evaluation at `0.001` scored 370 detections and returned zero AP on the six-image subset. The median latency was **23.73 ms/image** after warmup. These are bounded execution checks. Accuracy of the 40-epoch recipe remains pending full training and validation. [Smoke training record](../../artifacts/yolo/yolo26n-320-cosine-40-smoke/training.json) · [Training curves](../../artifacts/yolo/yolo26n-320-cosine-40-smoke/ultralytics/results.png) · [Smoke COCO report](../../artifacts/yolo/yolo26n-320-cosine-40-smoke/common-coco/summary.json)
+
+A second bounded run reproduced the exported membership, both epochs of logged losses and learning rates, native validation metrics, and the shared COCO AP CSV. [Repeat training history](../../artifacts/yolo/yolo26n-320-cosine-40-smoke-repeat/ultralytics/results.csv) · [Repeat COCO report](../../artifacts/yolo/yolo26n-320-cosine-40-smoke-repeat/common-coco/summary.json)
+
+### Full-validation references
+
+The existing checkpoints were re-evaluated on the same ordered 270 validation images. The baseline YOLO was scored at confidence `0.001`. The Faster R-CNN detectors used the original postprocessing recorded by the shared evaluator. The full cosine-40 comparison will regenerate the YOLO-to-YOLO and Faster R-CNN deltas against the newly selected checkpoint.
+
+| Reference | mAP@0.50 | mAP@0.75 | mAP@0.50:0.95 |
+| --- | ---: | ---: | ---: |
+| YOLO26n 10-epoch baseline, selected epoch 8 | 0.338348 | 0.147290 | 0.169773 |
+| Faster R-CNN two-stage extension, selected epoch 19 | 0.713106 | 0.269763 | 0.334842 |
+| Faster R-CNN 640-pixel arm, selected epoch 24 | 0.700338 | 0.274277 | 0.339142 |
+
+The [reference report](../../artifacts/yolo/yolo26n-320-cosine-40-reference/summary.json) includes per-class AP comparisons, prediction counts, latency, memory, and model size. The [README](../../README.md#run-the-yolo26n-cosine-40-experiment) gives the PowerShell commands for full training and shared validation. Compare crazing and pitted-surface AP@0.75 and AP@0.50:0.95 alongside overall AP. Since several training variables change together, use a matched 40-epoch control to attribute a result to any individual change.

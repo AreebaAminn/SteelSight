@@ -12,6 +12,7 @@ from pathlib import Path
 from pickle import UnpicklingError
 from statistics import median
 from time import perf_counter
+from typing import Any
 
 import torch
 from torch import Tensor
@@ -138,21 +139,12 @@ def evaluate_faster_rcnn(
     }
 
 
-def run_evaluation(
-    run: Path, dataset_dir: Path, manifest: Path, output: Path, device: torch.device,
-    comparisons: Sequence[Path], *, smoke: bool, confidence: float = CONFIDENCE,
-) -> DetailedMetrics:
-    """Score the selected checkpoint on all validation images or its bounded smoke subset."""
-    if output.exists() or output.resolve().is_relative_to(dataset_dir.resolve()):
-        raise ValueError("Choose a new report directory outside the raw dataset")
-    environment = device_info(device)
-    membership = fixed_membership(manifest)
+def _read_yolo_run(run: Path, dataset_dir: Path, expected_scope: str) -> tuple[Path, dict[str, Any]]:
     training = json.loads((run / "training.json").read_text(encoding="utf-8"))
     if training.get("manifest_sha256") != MANIFEST_SHA256 or training.get("class_names") != list(CLASS_NAMES):
         raise ValueError("YOLO training metadata differs from the fixed NEU-DET split or class order")
-    expected_scope = "bounded_smoke" if smoke else "full_training"
     if training.get("scope") != expected_scope:
-        raise ValueError("Use --smoke with a bounded checkpoint and full validation with a full-run checkpoint")
+        raise ValueError(f"Expected YOLO training scope {expected_scope} for {run}")
     if training.get("dataset_dir") != str(dataset_dir.resolve()):
         raise ValueError("Use the same raw dataset path recorded by this YOLO training run")
     checkpoint = run / "ultralytics" / "weights" / "best.pt"
@@ -160,6 +152,20 @@ def run_evaluation(
         digest = file_digest(file, "sha256").hexdigest()
     if digest != training["checkpoint"]["sha256"]:
         raise ValueError("YOLO best.pt SHA-256 differs from the saved training metadata")
+    return checkpoint, training
+
+
+def run_evaluation(
+    run: Path, dataset_dir: Path, manifest: Path, output: Path, device: torch.device,
+    comparisons: Sequence[Path], *, smoke: bool, confidence: float = CONFIDENCE, compare_yolo_run: Path | None = None,
+) -> DetailedMetrics:
+    """Score on validation and optionally compare checkpoints using the same image indices."""
+    if output.exists() or output.resolve().is_relative_to(dataset_dir.resolve()):
+        raise ValueError("Choose a new report directory outside the raw dataset")
+    environment = device_info(device)
+    membership = fixed_membership(manifest)
+    checkpoint, training = _read_yolo_run(run, dataset_dir, "bounded_smoke" if smoke else "full_training")
+    yolo_reference = _read_yolo_run(compare_yolo_run, dataset_dir, "full_training") if compare_yolo_run else None
 
     validation = NEUDETDetectionDataset(dataset_dir, manifest, split="validation")
     names = smoke_filenames(membership["validation"]) if smoke else membership["validation"]
@@ -168,25 +174,43 @@ def run_evaluation(
     metrics, yolo = evaluate_yolo(
         checkpoint, training["training_settings"]["imgsz"], validation, indices, device, confidence=confidence,
     )
+    tables = {}
+    yolo_comparison = {}
+    if yolo_reference is not None:
+        reference_checkpoint, reference_training = yolo_reference
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        reference_metrics, reference_model = evaluate_yolo(
+            reference_checkpoint, reference_training["training_settings"]["imgsz"], validation, indices, device,
+            confidence=confidence,
+        )
+        rows = comparison_rows(reference_metrics, metrics, prefixes=("reference_yolo26n", "yolo26n"))
+        filename = "comparison-yolo.csv"
+        tables[filename] = rows
+        yolo_comparison["yolo26n_comparison"] = {
+            "checkpoint_path": str(reference_checkpoint.resolve()),
+            "training": reference_training, "model": reference_model, "csv": filename, "rows": rows,
+        }
+
     reports = []
-    for reference in comparisons:
+    for index, reference in enumerate(comparisons, start=1):
         compared_metrics, report = evaluate_faster_rcnn(reference, validation, indices, device)
         rows = comparison_rows(compared_metrics, metrics, prefixes=("faster_rcnn", "yolo26n"))
-        reports.append({**report, "rows": rows})
+        filename = f"comparison-{index:02}.csv"
+        reports.append({**report, "rows": rows, "csv": filename})
+        tables[filename] = rows
 
     output.mkdir(parents=True, exist_ok=False)
-    for index, report in enumerate(reports, start=1):
-        filename = f"comparison-{index:02}.csv"
-        report["csv"] = filename
+    for filename, rows in tables.items():
         with (output / filename).open("w", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(file, fieldnames=list(report["rows"][0]))
+            writer = csv.DictWriter(file, fieldnames=list(rows[0]))
             writer.writeheader()
-            writer.writerows(report["rows"])
+            writer.writerows(rows)
     _write_summary(output, metrics, {
         "scope": "bounded_smoke" if smoke else "full_validation", "split": "validation", "evaluator": "pycocotools COCO bbox",
         "manifest_sha256": MANIFEST_SHA256, "validation_filenames": names, "training": training,
         "latency_scope": "decoded RGB tensor to CPU detections, including preprocessing, transfers and postprocessing",
-        "environment": environment, "yolo26n": yolo, "faster_rcnn_comparisons": reports,
+        "environment": environment, "yolo26n": yolo, "faster_rcnn_comparisons": reports, **yolo_comparison,
     })
     return metrics
 
@@ -198,6 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--compare-to", type=Path, action="append", default=[], help="Existing Faster R-CNN checkpoint (repeatable)")
+    parser.add_argument("--compare-yolo-run", type=Path, help="Re-score a full YOLO run with the same confidence cutoff and images")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--confidence", type=float, default=CONFIDENCE, help=f"YOLO prediction score cutoff (default: {CONFIDENCE})")
     parser.add_argument("--smoke", action="store_true")
@@ -205,7 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         metrics = run_evaluation(
             args.run, args.dataset_dir, args.manifest, args.output_dir, torch.device(args.device), args.compare_to,
-            smoke=args.smoke, confidence=args.confidence,
+            smoke=args.smoke, confidence=args.confidence, compare_yolo_run=args.compare_yolo_run,
         )
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError, UnpicklingError, EOFError) as error:
         print(f"SteelSight YOLO evaluation failed: {error}", file=sys.stderr)

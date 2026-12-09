@@ -300,7 +300,36 @@ The common evaluation measures synchronized batch-one latency from decoded RGB t
 
 ### Diagnose YOLO confidence sensitivity
 
-Use `--confidence` on the common evaluation CLI to set the YOLO prediction cutoff. The default remains `0.05`. Pass a fresh output directory for each cutoff. The JSON report records the cutoff, total prediction count, and counts for all six classes. The [YOLO26n diagnostic](docs/experiments/neudet-yolo26n-diagnostic.md) includes the four-cutoff PowerShell commands, separate native and shared COCO findings, the duplicate annotation audit, and the proposed 40-epoch follow-up.
+Use `--confidence` on the common evaluation CLI to set the YOLO prediction cutoff. The default remains `0.05`. Pass a fresh output directory for each cutoff. The JSON report records the cutoff, total prediction count, and counts for all six classes. The [YOLO26n diagnostic](docs/experiments/neudet-yolo26n-diagnostic.md) includes the four-cutoff PowerShell commands, separate native and shared COCO findings, and the duplicate annotation audit.
+
+### Run the YOLO26n cosine-40 experiment
+
+`--recipe cosine-40` verifies the original COCO-pretrained `yolo26n.pt` checksum and selects 320-pixel inputs, 40 epochs, batch size 1, FP32, seed 42, and SGD at `0.001`. The schedule uses a one-epoch warmup with a zero starting bias rate, then cosine decay toward `0.0001` (`lrf=0.1`). Augmentation uses `fliplr=0.5`, `translate=0.05`, `scale=0.10`, and `hsv_v=0.05`. Hue, saturation, mosaic, mixup, cutmix, and multiscale stay disabled. The existing baseline remains the default recipe. [Ultralytics training settings](https://docs.ultralytics.com/modes/train/)
+
+For a bounded check, use a fresh output and `--smoke`. The cosine smoke run uses the first manifest image per class in each split and runs two epochs, so it can exercise both warmup and decay. The shortened schedule uses a two-epoch horizon.
+
+```powershell
+$python = '.\.venv-yolo\Scripts\python.exe'
+$smoke = 'artifacts/yolo/yolo26n-320-cosine-40-smoke-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+& $python -m steelsight.yolo.train --recipe cosine-40 --smoke --output-dir $smoke
+if ($LASTEXITCODE -ne 0) { throw 'Cosine-40 preflight failed' }
+& $python -m steelsight.yolo.evaluate --run $smoke --smoke --confidence 0.001 --output-dir "$smoke/common-coco" --compare-yolo-run 'artifacts/yolo/yolo26n-320'
+```
+
+Start the full experiment explicitly from the project root. The second command evaluates both YOLO checkpoints at confidence `0.001` on the same 270 validation images and re-scores the two Faster R-CNN references using their saved detector settings.
+
+```powershell
+$python = '.\.venv-yolo\Scripts\python.exe'
+$run = 'artifacts/yolo/yolo26n-320-cosine-40'
+& $python -m steelsight.yolo.train --recipe cosine-40 --output-dir $run
+if ($LASTEXITCODE -ne 0) { throw 'Cosine-40 training failed' }
+& $python -m steelsight.yolo.evaluate --run $run --confidence 0.001 --output-dir "$run/common-coco" `
+    --compare-yolo-run 'artifacts/yolo/yolo26n-320' `
+    --compare-to 'artifacts/experiments/neudet-backbone-ablation/stages-2-extended/best.pt' `
+    --compare-to 'artifacts/experiments/neudet-input-resolution/640/best.pt'
+```
+
+`training.json` records the recipe, planned and effective settings, selected epoch, checkpoint size and GPU memory. `ultralytics/results.csv` records losses, learning rates and native validation metrics, and `ultralytics/results.png` and `BoxPR_curve.png` show training curves and native precision-recall curves. `common-coco/comparison-yolo.csv` and `comparison-*.csv` report overall and per-class shared COCO AP and deltas. `common-coco/summary.json` also records latency, inference peak GPU memory, and checkpoint metadata for the comparisons. The [research report](docs/experiments/neudet-yolo26n-diagnostic.md#milestone-11-cosine-40-experiment) records the bounded verification and full-validation reference results.
 
 ## Repository layout
 

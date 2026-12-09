@@ -1,4 +1,4 @@
-"""Train the isolated YOLO26n baseline or run a six-image-per-split smoke test."""
+"""Train a SteelSight YOLO26n recipe or check it on six images per split."""
 
 import argparse
 import json
@@ -14,38 +14,64 @@ import torch
 
 from steelsight.detection.train import _git_metadata
 from steelsight.yolo.data import CLASS_NAMES, DATASET, MANIFEST, MANIFEST_SHA256, SPLIT_COUNTS, export_dataset
-from steelsight.yolo.runtime import WEIGHTS, WEIGHTS_URL, device_info, load_yolo
+from steelsight.yolo.runtime import WEIGHTS, WEIGHTS_SHA256, WEIGHTS_URL, device_info, load_yolo
 
 AUGMENTATION = dict.fromkeys((
     "hsv_h", "hsv_s", "hsv_v", "degrees", "translate", "scale", "shear", "perspective", "flipud", "fliplr",
     "bgr", "mosaic", "mixup", "cutmix", "copy_paste", "multi_scale",
 ), 0.0)
+BASELINE = "baseline"
+COSINE_40 = "cosine-40"
 
 
-def train_yolo(
-    dataset: Path, manifest: Path, weights: Path, output: Path,
-    *, size: int, epochs: int, device: torch.device, smoke: bool,
-) -> Path:
-    """Build the export, train the configured run, and save auditable metadata."""
+def training_settings(recipe: str, *, size: int, epochs: int | None = None) -> dict[str, Any]:
+    """Resolve fresh Ultralytics settings for one full training run."""
+    if recipe not in (BASELINE, COSINE_40):
+        raise ValueError(f"Unknown YOLO training recipe: {recipe}")
+    epochs = (40 if recipe == COSINE_40 else 10) if epochs is None else epochs
+    if recipe == COSINE_40 and (size, epochs) != (320, 40):
+        raise ValueError("The cosine-40 recipe uses 320-pixel inputs and 40 epochs")
     if size < 32 or size % 32 or epochs < 1:
         raise ValueError("Use a positive epoch count and an image size that is a positive multiple of 32")
-    if output.exists() or output.resolve().is_relative_to(dataset.resolve()):
-        raise ValueError("Choose a new run directory outside the raw dataset")
-    if weights.name != WEIGHTS.name:
-        raise ValueError("Training requires the official local yolo26n.pt pretrained checkpoint")
-    model = load_yolo(weights)
-    environment = device_info(device)
-    cuda = device.type == "cuda"
-    dataset_yaml = export_dataset(dataset, manifest, output / "dataset", smoke=smoke)
-    requested_epochs = 1 if smoke else epochs
     settings = {
-        "imgsz": size, "epochs": requested_epochs, "batch": 1, "workers": 0, "seed": 42, "deterministic": True,
+        "imgsz": size, "epochs": epochs, "batch": 1, "workers": 0, "seed": 42, "deterministic": True,
         "optimizer": "SGD", "lr0": 0.001, "lrf": 1.0, "warmup_epochs": 0.0, "nbs": 1, "patience": 0,
         "momentum": 0.937, "weight_decay": 0.0005, "amp": False, "pretrained": True, "cls_remap": False,
         "fraction": 1.0, "cos_lr": False, "freeze": 0, "resume": False,
         "rect": False, "cache": False, "close_mosaic": 0, "augmentations": [], "val": True, "split": "val",
         "plots": False, "save": True, **AUGMENTATION,
     }
+    if recipe == COSINE_40:
+        settings.update(
+            cos_lr=True, lrf=0.1, warmup_epochs=1.0, warmup_bias_lr=0.0,
+            fliplr=0.5, translate=0.05, scale=0.10, hsv_v=0.05, plots=True,
+        )
+    return settings
+
+
+def train_yolo(
+    dataset: Path, manifest: Path, weights: Path, output: Path,
+    *, size: int, epochs: int | None, device: torch.device, smoke: bool, recipe: str = BASELINE,
+) -> Path:
+    """Build the export, train the configured run, and save auditable metadata."""
+    settings = training_settings(recipe, size=size, epochs=epochs)
+    planned_epochs = settings["epochs"]
+    if smoke:
+        # Ultralytics leaves the final epoch outside warmup even for very short runs.
+        settings["epochs"] = 2 if recipe == COSINE_40 else 1
+    requested_epochs = settings["epochs"]
+    if output.exists() or output.resolve().is_relative_to(dataset.resolve()):
+        raise ValueError("Choose a new run directory outside the raw dataset")
+    if weights.name != WEIGHTS.name:
+        raise ValueError("Training requires the official local yolo26n.pt pretrained checkpoint")
+    with weights.open("rb") as file:
+        pretrained_sha = file_digest(file, "sha256").hexdigest()
+    if recipe == COSINE_40 and pretrained_sha != WEIGHTS_SHA256:
+        raise ValueError("cosine-40 requires the original COCO-pretrained yolo26n.pt release SHA-256")
+    model = load_yolo(weights)
+    environment = device_info(device)
+    cuda = device.type == "cuda"
+    dataset_yaml = export_dataset(dataset, manifest, output / "dataset", smoke=smoke)
 
     training_model: dict[str, int] = {}
 
@@ -88,12 +114,11 @@ def train_yolo(
         raise RuntimeError(f"Ultralytics did not produce the expected best checkpoint: {best}")
     if tuple(model.names.values()) != CLASS_NAMES:
         raise RuntimeError("The trained model's class order differs from the NEU-DET manifest mapping")
-    with weights.open("rb") as file:
-        pretrained_sha = file_digest(file, "sha256").hexdigest()
     with best.open("rb") as file:
         best_sha = file_digest(file, "sha256").hexdigest()
     (output / "training.json").write_text(json.dumps({
         "model": "YOLO26n", "scope": "bounded_smoke" if smoke else "full_training",
+        "recipe": recipe, "planned_epochs": planned_epochs,
         "pretrained": {"file": str(weights.resolve()), "sha256": pretrained_sha, "release_url": WEIGHTS_URL},
         "checkpoint": {"path": str(best.relative_to(output.resolve())), "bytes": best.stat().st_size, "sha256": best_sha},
         "manifest_sha256": MANIFEST_SHA256, "dataset_dir": str(dataset.resolve()), "class_names": CLASS_NAMES,
@@ -112,14 +137,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--weights", type=Path, default=WEIGHTS)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--recipe", choices=(BASELINE, COSINE_40), default=BASELINE)
     parser.add_argument("--imgsz", type=int, default=320)
-    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--epochs", type=int, help="Training budget (baseline defaults to 10, cosine-40 uses 40)")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
-    parser.add_argument("--smoke", action="store_true", help="One epoch using one file per class from each split")
+    parser.add_argument(
+        "--smoke", action="store_true", help="Six train and six validation images (one baseline or two cosine-40 epochs)",
+    )
     args = parser.parse_args(argv)
     try:
-        best = train_yolo(args.dataset_dir, args.manifest, args.weights, args.output_dir, size=args.imgsz,
-                          epochs=args.epochs, device=torch.device(args.device), smoke=args.smoke)
+        best = train_yolo(
+            args.dataset_dir, args.manifest, args.weights, args.output_dir, size=args.imgsz, epochs=args.epochs,
+            device=torch.device(args.device), smoke=args.smoke, recipe=args.recipe,
+        )
     except (OSError, ValueError, RuntimeError, SyntaxError, ImportError, UnpicklingError, EOFError) as error:
         print(f"SteelSight YOLO training failed: {error}", file=sys.stderr)
         return 1
