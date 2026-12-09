@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from hashlib import file_digest
@@ -51,7 +52,7 @@ def prediction_to_coco(
 def score_validation(
     predict: Callable[[Tensor], DetectionTarget], dataset: NEUDETDetectionDataset,
     indices: Sequence[int], device: torch.device,
-) -> tuple[DetailedMetrics, dict[str, float | int | None]]:
+) -> tuple[DetailedMetrics, dict[str, object]]:
     """Score both frameworks on the same records and time decoded-image-to-CPU-detections latency."""
     cuda = device.type == "cuda"
     first_image = dataset[indices[0]][0]
@@ -62,6 +63,7 @@ def score_validation(
         torch.cuda.reset_peak_memory_stats(device)
 
     evaluator = CocoBoxEvaluator()
+    counts: Counter[int] = Counter()
     latencies = []
     for index in indices:
         image, target = dataset[index]
@@ -71,9 +73,11 @@ def score_validation(
             torch.cuda.synchronize(device)
         latencies.append((perf_counter() - started) * 1000)
         evaluator.add((image.shape[-1], image.shape[-2]), target, prediction)
+        counts.update(prediction["labels"].tolist())
     return evaluator.compute_details(), {
         "median_latency_ms": median(latencies), "timed_images": len(latencies), "warmup_passes": WARMUP_PASSES,
         "detections_scored": len(evaluator.predictions),
+        "detections_by_class": {name: counts[class_id] for class_id, name in enumerate(CLASS_NAMES, 1)},
         "peak_gpu_allocated_mib": torch.cuda.max_memory_allocated(device) / 1024**2 if cuda else None,
         "peak_gpu_reserved_mib": torch.cuda.max_memory_reserved(device) / 1024**2 if cuda else None,
     }
@@ -81,8 +85,11 @@ def score_validation(
 
 def evaluate_yolo(
     checkpoint: Path, size: int, dataset: NEUDETDetectionDataset, indices: Sequence[int], device: torch.device,
+    *, confidence: float = CONFIDENCE,
 ) -> tuple[DetailedMetrics, dict[str, object]]:
     """Use Ultralytics' original-size prediction boxes with the common COCO evaluator."""
+    if not 0 <= confidence <= 1:
+        raise ValueError("YOLO confidence must be between 0 and 1")
     import cv2
 
     model = load_yolo(checkpoint)
@@ -95,7 +102,7 @@ def evaluate_yolo(
         height, width = image.shape[-2:]
         result, = model.predict(
             bgr, device=0 if device.type == "cuda" else "cpu", imgsz=size, batch=1, rect=False, quantize=32,
-            conf=CONFIDENCE, iou=NMS_IOU, max_det=MAX_DETECTIONS, save=False, verbose=False,
+            conf=confidence, iou=NMS_IOU, max_det=MAX_DETECTIONS, save=False, verbose=False,
         )
         if result.orig_shape != (height, width) or result.boxes is None:
             raise ValueError("YOLO result has no boxes or its source image dimensions differ")
@@ -103,7 +110,7 @@ def evaluate_yolo(
 
     metrics, resources = score_validation(predict, dataset, indices, device)
     return metrics, {
-        "resources": resources, "input_resolution": size, "score_threshold": CONFIDENCE,
+        "resources": resources, "input_resolution": size, "score_threshold": confidence,
         "max_detections": MAX_DETECTIONS, "nms_iou_if_used": NMS_IOU,
         "end_to_end": bool(model.predictor.model.end2end),
     }
@@ -133,7 +140,7 @@ def evaluate_faster_rcnn(
 
 def run_evaluation(
     run: Path, dataset_dir: Path, manifest: Path, output: Path, device: torch.device,
-    comparisons: Sequence[Path], *, smoke: bool,
+    comparisons: Sequence[Path], *, smoke: bool, confidence: float = CONFIDENCE,
 ) -> DetailedMetrics:
     """Score the selected checkpoint on all validation images or its bounded smoke subset."""
     if output.exists() or output.resolve().is_relative_to(dataset_dir.resolve()):
@@ -158,7 +165,9 @@ def run_evaluation(
     names = smoke_filenames(membership["validation"]) if smoke else membership["validation"]
     by_name = {name: index for index, name in enumerate(validation.filenames)}
     indices = [by_name[name] for name in names]
-    metrics, yolo = evaluate_yolo(checkpoint, training["training_settings"]["imgsz"], validation, indices, device)
+    metrics, yolo = evaluate_yolo(
+        checkpoint, training["training_settings"]["imgsz"], validation, indices, device, confidence=confidence,
+    )
     reports = []
     for reference in comparisons:
         compared_metrics, report = evaluate_faster_rcnn(reference, validation, indices, device)
@@ -190,11 +199,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--compare-to", type=Path, action="append", default=[], help="Existing Faster R-CNN checkpoint (repeatable)")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    parser.add_argument("--confidence", type=float, default=CONFIDENCE, help=f"YOLO prediction score cutoff (default: {CONFIDENCE})")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args(argv)
     try:
-        metrics = run_evaluation(args.run, args.dataset_dir, args.manifest, args.output_dir,
-                                 torch.device(args.device), args.compare_to, smoke=args.smoke)
+        metrics = run_evaluation(
+            args.run, args.dataset_dir, args.manifest, args.output_dir, torch.device(args.device), args.compare_to,
+            smoke=args.smoke, confidence=args.confidence,
+        )
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError, UnpicklingError, EOFError) as error:
         print(f"SteelSight YOLO evaluation failed: {error}", file=sys.stderr)
         return 1

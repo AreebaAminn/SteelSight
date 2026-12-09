@@ -298,6 +298,10 @@ if ($LASTEXITCODE -ne 0) { throw 'YOLO training failed' }
 
 The common evaluation measures synchronized batch-one latency from decoded RGB tensor to CPU predictions after five warmups. The scope includes preprocessing, transfers and postprocessing. It excludes disk I/O and COCO scoring, and differs from the earlier resolution report’s model-forward timing. The common report also records inference peak PyTorch memory. All generated datasets, weights, and logs stay under Git-ignored `artifacts/`.
 
+### Diagnose YOLO confidence sensitivity
+
+Use `--confidence` on the common evaluation CLI to set the YOLO prediction cutoff. The default remains `0.05`. Pass a fresh output directory for each cutoff. The JSON report records the cutoff, total prediction count, and counts for all six classes. The [YOLO26n diagnostic](docs/experiments/neudet-yolo26n-diagnostic.md) includes the four-cutoff PowerShell commands, separate native and shared COCO findings, the duplicate annotation audit, and the proposed 40-epoch follow-up.
+
 ## Repository layout
 
 | Path | Purpose |

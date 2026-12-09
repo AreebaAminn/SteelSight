@@ -1,10 +1,13 @@
 """CPU regression tests for the YOLO data and COCO adapters."""
 
 import json
+from contextlib import redirect_stdout
 from hashlib import sha256
 from importlib.util import find_spec
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import SkipTest, TestCase, skipUnless
 from unittest.mock import patch
 
@@ -17,7 +20,7 @@ try:
     from steelsight.detection.evaluate import comparison_rows
     from steelsight.detection.evaluation import CocoBoxEvaluator
     from steelsight.yolo.data import CLASS_NAMES, export_dataset, fixed_membership, smoke_filenames, validate_membership, yolo_label
-    from steelsight.yolo.evaluate import WARMUP_PASSES, prediction_to_coco, score_validation
+    from steelsight.yolo.evaluate import WARMUP_PASSES, evaluate_yolo, main, prediction_to_coco, score_validation
 except ModuleNotFoundError as error:
     if error.name not in {"torch", "torchvision", "numpy"}:
         raise
@@ -103,6 +106,8 @@ class YoloDataTests(TestCase):
         comparison = comparison_rows(reference.compute_details(), from_yolo)
         self.assertEqual(len(seen), WARMUP_PASSES + 2)
         self.assertEqual(stats["timed_images"], 1)
+        self.assertEqual(stats["detections_scored"], 1)
+        self.assertEqual(stats["detections_by_class"], dict.fromkeys(CLASS_NAMES[:-1], 0) | {"scratches": 1})
         self.assertAlmostEqual(from_yolo.map_75, 1.0)
         self.assertEqual(comparison[-1]["delta_ap_50_95"], 0.0)
 
@@ -112,3 +117,42 @@ class YoloDataTests(TestCase):
                 prediction_to_coco(torch.tensor(boxes), torch.tensor([class_id]), torch.tensor([0.9]), width=20, height=10)
         empty = prediction_to_coco(torch.empty((0, 4)), torch.empty(0), torch.empty(0), width=20, height=10)
         self.assertEqual(tuple(empty["boxes"].shape), (0, 4))
+
+    def test_cli_keeps_default_confidence_and_accepts_an_override(self) -> None:
+        metrics = SimpleNamespace(overall=SimpleNamespace(images=1))
+        with patch("steelsight.yolo.evaluate.run_evaluation", return_value=metrics) as run, redirect_stdout(StringIO()):
+            for options, expected in (([], 0.05), (["--confidence", "0.001"], 0.001)):
+                self.assertEqual(main(["--run", "fixture", "--output-dir", "report", *options]), 0)
+                self.assertEqual(run.call_args.kwargs["confidence"], expected)
+
+    def test_invalid_confidence_is_rejected_before_loading_the_model(self) -> None:
+        dataset = NEUDETDetectionDataset(self.dataset, self.manifest, "validation")
+        with patch("steelsight.yolo.evaluate.load_yolo") as load:
+            for cutoff in (-0.01, 1.01, float("nan"), float("inf")):
+                with self.subTest(cutoff=cutoff), self.assertRaisesRegex(ValueError, "confidence"):
+                    evaluate_yolo(self.root / "missing.pt", 320, dataset, [0], torch.device("cpu"), confidence=cutoff)
+            load.assert_not_called()
+
+    def test_evaluation_passes_cutoff_to_predict_and_records_it(self) -> None:
+        dataset = NEUDETDetectionDataset(self.dataset, self.manifest, "validation")
+        fake_cv2 = SimpleNamespace(cvtColor=lambda array, _: array, COLOR_RGB2BGR=0)
+        model = SimpleNamespace(names=dict(enumerate(CLASS_NAMES)), predictor=SimpleNamespace(model=SimpleNamespace(end2end=False)))
+        received = []
+
+        def infer(image: object, *, conf: float, **settings: object) -> list[object]:
+            received.append((conf, settings["iou"], settings["max_det"]))
+            boxes = SimpleNamespace(xyxy=torch.tensor([[0.0, 2.0, 4.0, 10.0]]), cls=torch.tensor([5]), conf=torch.tensor([0.009]))
+            return [SimpleNamespace(orig_shape=(10, 20), boxes=boxes)]
+
+        def record(predict, samples, indices, device):
+            return predict(samples[indices[0]][0]), {}
+
+        model.predict = infer
+        with (
+            patch.dict("sys.modules", {"cv2": fake_cv2}),
+            patch("steelsight.yolo.evaluate.load_yolo", return_value=model),
+            patch("steelsight.yolo.evaluate.score_validation", side_effect=record),
+        ):
+            _, report = evaluate_yolo(self.root / "fixture.pt", 320, dataset, [0], torch.device("cpu"), confidence=0.001)
+        self.assertEqual(received, [(0.001, 0.5, 100)])
+        self.assertEqual(report["score_threshold"], 0.001)
