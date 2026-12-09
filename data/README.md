@@ -16,6 +16,8 @@ The baseline reads the existing train and validation lists and records the manif
 
 The 320- and 640-pixel experiment reads the same image and annotation pairs from the fixed split. TorchVision resizes images and training boxes in memory and returns predictions in original image coordinates. The configured resolution belongs to the model checkpoint metadata.
 
+The YOLO26n workflow checks the original manifest checksum and all 1,800 filename entries. It creates independent JPEG copies and one normalized text label file per image for `train` and `val` under the run’s `dataset/`. It reuses validated XYXY pixel-edge coordinates and subtracts one from SteelSight’s foreground IDs to produce YOLO IDs 0–5 in the same order. `export.json` records the original split counts and the exported filenames. The test entries remain in the original manifest as a holdout and no test paths enter the derived `dataset.yaml`.
+
 Record each dataset’s source, upstream release or checksum, license, annotation schema, class mapping, and grouping identifiers where available. Reference images and annotations by stable IDs or relative paths. Record the source version, code revision, and configuration used to produce each derived version. Keep split membership with the versioned data and reference it from experiment records.
 
 Git tracks this guide. Dataset files, derived data, and local manifests stay in dataset storage. Use `artifacts/` or configured external storage for run outputs such as checkpoints, predictions, and reports.

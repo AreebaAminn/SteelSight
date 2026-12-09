@@ -239,6 +239,65 @@ foreach ($size in 320, 640) {
 
 The JSON also records median training-only throughput, epoch wall time including validation, peak allocated and reserved GPU memory, parameter count and bytes, and serialized checkpoint bytes. Inference latency is the median of synchronized batch-one forward passes after five warmup passes. The timer covers the detector’s resize and postprocessing and excludes image decoding, device transfers, and COCO scoring. Use the full validation report for judging localization and run both arms on the same GPU under similar load when comparing speed.
 
+## NEU-DET research report
+
+The [Faster R-CNN research report](docs/experiments/neudet-faster-rcnn.md) consolidates the five saved validation checkpoints, class-level AP, experiment controls, and GPU measurements. At 640 pixels, the paired run increased AP@0.50:0.95 by 0.004917 while AP@0.75 fell for crazing and rolled-in scale and improved for scratches.
+
+## Train and compare a YOLO26n baseline
+
+The 320-pixel starting configuration uses official COCO-pretrained `yolo26n.pt`, ten epochs, batch size one, zero data-loader workers, FP32, seed 42, and fixed SGD LR 0.001. Detection augmentation and multiscale training are disabled for this initial comparison. These choices fit the bounded 4 GB GPU check and establish a simple baseline. A future 640-pixel arm should use a fresh directory, the same starting weights, and the same budget and settings. Model family, training objective, and checkpoint selection still differ between YOLO and Faster R-CNN.
+
+The exporter verifies the exact seed-42 manifest SHA-256 and the 1,260/270/270 membership counts. It copies the train and validation JPEGs to the run directory and encodes the existing validated XYXY boxes as normalized center-x, center-y, width, and height. YOLO uses IDs 0–5 in the same class order. The holdout check uses manifest filenames only. The Ultralytics dataset configuration contains only train and validation paths. [Dataset layout](data/README.md)
+
+Use a separate environment so pip leaves the working PyTorch environment alone. The verified combination is Python 3.11.0, Ultralytics `8.4.231`, OpenCV `5.1.0.95`, PyTorch `2.11.0+cu128`, TorchVision `0.26.0+cu128`, CUDA 12.8, and pycocotools `2.0.11`. From the project root, set up `.venv-yolo` once after the original `.venv` detection and training extras are available. The `.pth` file lets the separate environment reuse the local CUDA packages and import SteelSight source. [Pinned Ultralytics release](https://pypi.org/project/ultralytics/8.4.231/)
+
+```powershell
+.\.venv\Scripts\python.exe -m venv .venv-yolo
+if ($LASTEXITCODE -ne 0) { throw 'YOLO environment creation failed' }
+@((Join-Path $PWD '.venv\Lib\site-packages'), (Join-Path $PWD 'src')) |
+    Set-Content -Encoding ascii .venv-yolo\Lib\site-packages\steelsight-shared.pth
+$python = '.\.venv-yolo\Scripts\python.exe'
+& $python -m pip install --isolated --only-binary=:all: 'ultralytics==8.4.231' 'opencv-python==5.1.0.95' 'torch==2.11.0+cu128' 'torchvision==0.26.0+cu128'
+if ($LASTEXITCODE -ne 0) { throw 'Pinned GPU environment could not be resolved' }
+$weightsDir = 'artifacts/yolo/pretrained'
+New-Item -ItemType Directory -Path $weightsDir -Force | Out-Null
+if (-not (Test-Path "$weightsDir/yolo26n.pt")) {
+    Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri 'https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt' -OutFile "$weightsDir/yolo26n.pt"
+}
+Get-FileHash "$weightsDir/yolo26n.pt" -Algorithm SHA256
+```
+
+The verified release file has SHA-256 `9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef`. Ultralytics publishes the code and YOLO26 assets under AGPL-3.0 and offers an Enterprise license. Review the AGPL source and network-use obligations before distributing the project or weights or offering a hosted service. Ultralytics offers Enterprise terms for proprietary deployment. [Official asset release](https://github.com/ultralytics/assets/releases/tag/v8.4.0) · [Ultralytics licensing](https://www.ultralytics.com/license)
+
+For a bounded GPU check, `--smoke` trains for one epoch with one manifest image per category in each of train and validation. The common evaluation uses that same six-image validation subset. A preflight run and a full run each need a fresh output directory.
+
+```powershell
+$python = '.\.venv-yolo\Scripts\python.exe'
+$run = 'artifacts/yolo/smoke-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+& $python -m steelsight.yolo.train --smoke --imgsz 320 --output-dir $run
+if ($LASTEXITCODE -ne 0) { throw 'YOLO GPU preflight failed' }
+& $python -m steelsight.yolo.evaluate --smoke --run $run --output-dir "$run/common-coco" --compare-to 'artifacts/experiments/neudet-backbone-ablation/stages-2-extended/best.pt'
+```
+
+Start full training explicitly and then compare on the 270 validation images. `--compare-to` is repeatable and accepts any of the saved Faster R-CNN checkpoints listed in the research report.
+
+```powershell
+$python = '.\.venv-yolo\Scripts\python.exe'
+$run = 'artifacts/yolo/yolo26n-320'
+& $python -m steelsight.yolo.train --imgsz 320 --epochs 10 --output-dir $run
+if ($LASTEXITCODE -ne 0) { throw 'YOLO training failed' }
+& $python -m steelsight.yolo.evaluate --run $run --output-dir "$run/common-coco" `
+    --compare-to 'artifacts/runs/neudet-baseline-20261207T164249450645Z/best.pt' `
+    --compare-to 'artifacts/experiments/neudet-backbone-ablation/stages-2-extended/best.pt' `
+    --compare-to 'artifacts/experiments/neudet-input-resolution/640/best.pt'
+```
+
+**Ultralytics validation.** `ultralytics/results.csv` and `args.yaml` record the framework’s own metrics and effective settings. Its validation fitness chooses `ultralytics/weights/best.pt`. `training.json` records that selection, package versions, actual split sizes, weights hashes, training parameter count, checkpoint size, duration, and peak allocated and reserved GPU memory.
+
+**Common COCO validation.** `common-coco/summary.csv`, `summary.json`, and `comparison-*.csv` report overall and per-class AP@0.50, AP@0.75, and AP@0.50:0.95 using SteelSight’s existing evaluator. Predictions arrive in original-image XYXY and the evaluator uses the same XML-derived ground truth for both frameworks. Common scoring uses a 0.05 score cutoff and at most 100 detections per image. The report records the YOLO prediction head mode and NMS setting. Use these common AP values for cross-framework comparisons. The six-image smoke run verifies that the pipeline runs end to end. Use the full validation split to assess accuracy.
+
+The common evaluation measures synchronized batch-one latency from decoded RGB tensor to CPU predictions after five warmups. The scope includes preprocessing, transfers and postprocessing. It excludes disk I/O and COCO scoring, and differs from the earlier resolution report’s model-forward timing. The common report also records inference peak PyTorch memory. All generated datasets, weights, and logs stay under Git-ignored `artifacts/`.
+
 ## Repository layout
 
 | Path | Purpose |
