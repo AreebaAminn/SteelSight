@@ -239,6 +239,29 @@ foreach ($size in 320, 640) {
 
 The JSON also records median training-only throughput, epoch wall time including validation, peak allocated and reserved GPU memory, parameter count and bytes, and serialized checkpoint bytes. Inference latency is the median of synchronized batch-one forward passes after five warmup passes. The timer covers the detector’s resize and postprocessing and excludes image decoding, device transfers, and COCO scoring. Use the full validation report for judging localization and run both arms on the same GPU under similar load when comparing speed.
 
+## Compare ROI box regression loss weights
+
+`--roi-box-loss-weight` scales the detector's ROI box regression loss (`loss_box_reg`) before backpropagation. A fresh run defaults to `1.0`. Resume inherits the saved value and treats a missing field in a historical checkpoint as `1.0`. Supplying the flag explicitly allows a different weight in a new run and records the previous value in the checkpoint and log. The regular `train_loss` field is the mean unweighted sum of the original loss terms. `train_weighted_loss` records the mean objective used for backpropagation.
+
+The experiment tests whether giving ROI box regression more weight improves validation AP@0.75. Both arms start from the same epoch-24 640-pixel parent, restore its optimizer and random streams, and run five additional epochs (25 through 29). Use the fixed train and validation splits, two trainable backbone stages, batch size 1, seed 42, FP32, and a constant learning rate of `0.00015`. Select each arm's best epoch by validation mAP@0.50:0.95. The parent score documents the starting point. Use the two newly trained arms to measure the effect of changing the weight.
+
+Run these commands from the project root in PowerShell after reviewing the experiment. For a bounded preflight, add `--dry-run` to each training command and use different output paths, such as `$run/dry-weight-1` and `$run/dry-weight-2`. A dry run performs two training updates and evaluates two validation images in epoch 25.
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$parent = 'artifacts/experiments/neudet-input-resolution/640/best.pt'
+$run = 'artifacts/experiments/neudet-roi-box-loss-weight'
+$controls = @('--resume', $parent, '--epochs', '29', '--input-resolution', '640', '--trainable-backbone-stages', '2', '--batch-size', '1', '--seed', '42', '--learning-rate', '0.00015', '--lr-scheduler', 'none', '--early-stopping-patience', '0', '--device', 'cuda')
+
+& $python -m steelsight.detection.train @controls --roi-box-loss-weight 1.0 --output-dir "$run/weight-1"
+if ($LASTEXITCODE -ne 0) { throw 'ROI weight 1.0 training failed' }
+& $python -m steelsight.detection.train @controls --roi-box-loss-weight 2.0 --output-dir "$run/weight-2"
+if ($LASTEXITCODE -ne 0) { throw 'ROI weight 2.0 training failed' }
+& $python -m steelsight.detection.evaluate --checkpoint "$run/weight-2/best.pt" --compare-to "$run/weight-1/best.pt" --output-dir "$run/comparison"
+```
+
+The comparison re-scores both selected checkpoints on the same 270 validation images with identical postprocessing. Compare overall and per-class AP@0.75 first, then inspect AP@0.50 and AP@0.50:0.95 for regressions. A larger ROI loss multiplier can affect predictions from other heads through shared features. The pair covers one seed and the CUDA ROI Align backward kernel uses the project's warning-only determinism policy. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/stable/notes/randomness.html)
+
 ## NEU-DET research report
 
 The [Faster R-CNN research report](docs/experiments/neudet-faster-rcnn.md) consolidates the five saved validation checkpoints, class-level AP, experiment controls, and GPU measurements. At 640 pixels, the paired run increased AP@0.50:0.95 by 0.004917 while AP@0.75 fell for crazing and rolled-in scale and improved for scratches.

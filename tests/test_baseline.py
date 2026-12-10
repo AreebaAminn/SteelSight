@@ -23,7 +23,12 @@ try:
     from steelsight.detection.engine import train_batch
     from steelsight.detection.evaluation import CocoBoxEvaluator, ValidationMetrics
     from steelsight.detection.resume import capture_rng, read_resume_checkpoint
-    from steelsight.detection.train import TrainingConfig, _run_metadata, main, run_training
+    from steelsight.detection.train import (
+        TrainingConfig,
+        _run_metadata,
+        main,
+        run_training,
+    )
 except ModuleNotFoundError as error:
     if error.name not in {"torch", "torchvision", "numpy"}:
         raise
@@ -73,9 +78,10 @@ class CocoEvaluatorTests(TestCase):
 class TinyDetector(nn.Module):
     """Record input images and expose predictable validation boxes on CPU."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, include_roi_loss: bool = False) -> None:
         super().__init__()
         self.weight = nn.Parameter(torch.tensor(1.0))
+        self.include_roi_loss = include_roi_loss
         self.train_shades: list[int] = []
         self.validation_shades: list[int] = []
         self.validation_pass = 0
@@ -93,12 +99,47 @@ class TinyDetector(nn.Module):
             if targets is None:
                 raise AssertionError("Training requires ground-truth targets")
             self.train_shades.extend(shades)
-            return {"loss_classifier": self.weight.square()}
+            losses = {"loss_classifier": self.weight.square()}
+            if self.include_roi_loss:
+                losses["loss_box_reg"] = self.weight.square()
+            return losses
         if torch.is_grad_enabled() or targets is not None:
             raise AssertionError("Validation inference must run without gradients or model targets")
         self.validation_shades.extend(shades)
         widths = (7.8, 10.0, 6.0)
         return [_prediction(widths[self.validation_pass - 1]) for _ in images]
+
+
+class RoiLossTests(TestCase):
+    def test_only_roi_regression_is_scaled_in_the_total_and_gradients(self) -> None:
+        raw = {"loss_classifier": 1.0, "loss_box_reg": 4.0, "loss_objectness": 9.0, "loss_rpn_box_reg": 16.0}
+
+        class LossDetector(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.terms = nn.ParameterDict({name: nn.Parameter(torch.tensor(value).sqrt()) for name, value in raw.items()})
+
+            def forward(self, images: list[Tensor], targets: list[DetectionTarget]) -> dict[str, Tensor]:
+                return {name: term.square() for name, term in self.terms.items()}
+
+        for weight in (None, 1.0, 2.0):
+            with self.subTest(weight=weight):
+                model = LossDetector()
+                optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+                multiplier = 1.0 if weight is None else weight
+                options = {} if weight is None else {"roi_box_loss_weight": weight}
+                losses, total = train_batch(
+                    model, optimizer, ([torch.zeros((3, 10, 10))], [{}]), torch.device("cpu"), **options,
+                )
+                self.assertEqual({name: term.item() for name, term in losses.items()}, raw)
+                self.assertFalse(total.requires_grad)
+                self.assertTrue(all(not term.requires_grad for term in losses.values()))
+                self.assertEqual(total.item(), 30.0 + (multiplier - 1.0) * raw["loss_box_reg"])
+                for name, initial in raw.items():
+                    gradient = multiplier if name == "loss_box_reg" else 1.0
+                    observed = model.terms[name].grad
+                    assert observed is not None
+                    self.assertEqual(observed.item(), 2 * initial**0.5 * gradient)
 
 
 class BaselineTests(TestCase):
@@ -157,11 +198,13 @@ class BaselineTests(TestCase):
             rows = list(csv.DictReader(file))
         self.assertEqual([row["epoch"] for row in rows], ["1", "2", "3"])
         self.assertEqual(rows[0]["peak_gpu_allocated_mib"], "")
+        self.assertEqual(rows[0]["train_weighted_loss"], rows[0]["train_loss"])
         checkpoint = torch.load(self.output / "best.pt", map_location="cpu", weights_only=True)
         self.assertEqual(checkpoint["epoch"], 2)
         self.assertAlmostEqual(checkpoint["best_score"], 1.0)
         self.assertEqual(checkpoint["selection_metric"], "val_map_50_95")
         self.assertEqual(checkpoint["metadata"]["configuration"]["seed"], 42)
+        self.assertEqual(checkpoint["metadata"]["configuration"]["roi_box_loss_weight"], 1.0)
         self.assertEqual(checkpoint["metadata"]["configuration"]["trainable_backbone_stages"], 2)
         self.assertEqual(checkpoint["metadata"]["trainable_backbone_layers"], 2)
         self.assertEqual(checkpoint["metadata"]["evaluation_split"], "validation")
@@ -212,10 +255,16 @@ class BaselineTests(TestCase):
         self.assertIn("CUDA out of memory at batch size 1", errors.getvalue())
         run.assert_called_once()
 
-    def write_resume_source(self, *, scheduler_state: bool = False) -> Path:
+    def write_resume_source(self, *, scheduler_state: bool = False, roi_box_loss_weight: float | None = None) -> Path:
         config = TrainingConfig(self.dataset, self.manifest, self.root / "original", device="cpu", trainable_backbone_stages=2)
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
         metadata = _run_metadata(config, torch.device("cpu"), 10, None)
+        settings = metadata["configuration"]
+        assert isinstance(settings, dict)
+        if roi_box_loss_weight is None:
+            del settings["roi_box_loss_weight"]
+        else:
+            settings["roi_box_loss_weight"] = roi_box_loss_weight
         source_model = TinyDetector()
         source_model.weight.data.fill_(0.4)
         optimizer = torch.optim.SGD(source_model.parameters(), lr=0.001, momentum=0.9)
@@ -225,8 +274,6 @@ class BaselineTests(TestCase):
             "model_state_dict": source_model.state_dict(), "optimizer_state_dict": optimizer.state_dict(),
         }
         if scheduler_state:
-            settings = metadata["configuration"]
-            assert isinstance(settings, dict)
             settings["lr_scheduler"] = "plateau"
             scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
                 optimizer, mode="max", factor=0.5, patience=2, threshold=0.0, min_lr=1e-6,
@@ -247,11 +294,11 @@ class BaselineTests(TestCase):
         model = TinyDetector()
         observed = []
 
-        def observe(model, optimizer, batch, device):
+        def observe(model, optimizer, batch, device, *, roi_box_loss_weight):
             if not observed:
                 observed.append((model.weight.item(), optimizer.state[model.weight]["momentum_buffer"].item(),
                                  optimizer.param_groups[0]["lr"]))
-            return train_batch(model, optimizer, batch, device)
+            return train_batch(model, optimizer, batch, device, roi_box_loss_weight=roi_box_loss_weight)
 
         config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=20, device="cpu",
                                 learning_rate=0.0003, dry_run=True, trainable_backbone_stages=2)
@@ -261,7 +308,9 @@ class BaselineTests(TestCase):
             patch("steelsight.detection.train.train_batch", side_effect=observe),
             redirect_stdout(StringIO()),
         ):
-            history = run_training(config, resume=read_resume_checkpoint(path))
+            parent = read_resume_checkpoint(path)
+            self.assertEqual(parent.roi_box_loss_weight, 1.0)
+            history = run_training(config, resume=parent)
 
         factory.assert_called_once_with(pretrained=False)
         freeze.assert_called_once_with(model, 2)
@@ -273,6 +322,52 @@ class BaselineTests(TestCase):
         self.assertEqual(latest["metadata"]["resume"]["previous_learning_rate"], 0.001)
         self.assertEqual(latest["metadata"]["resume"]["starting_learning_rate"], 0.0003)
         self.assertEqual(path.read_bytes(), original)
+
+    def test_weight_override_is_logged_and_reported_separately_in_checkpoint_and_history(self) -> None:
+        path = self.write_resume_source()
+        original = path.read_bytes()
+        parent = read_resume_checkpoint(path)
+        config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=11, device="cpu",
+                                trainable_backbone_stages=2, roi_box_loss_weight=2.0)
+        with (
+            patch("steelsight.detection.train.build_detector", return_value=TinyDetector(include_roi_loss=True)) as build,
+            patch("steelsight.detection.train.freeze_mobile_backbone"),
+            redirect_stdout(StringIO()),
+        ):
+            with self.assertRaisesRegex(ValueError, "roi_box_loss_weight"):
+                run_training(config, resume=parent)
+            build.assert_not_called()
+            result, = run_training(config, resume=parent, allow_roi_box_loss_weight_change=True)
+        assert result.train_weighted_loss is not None
+        self.assertAlmostEqual(result.train_weighted_loss, result.train_loss * 1.5)
+        latest = torch.load(self.output / "best.pt", weights_only=True)
+        self.assertEqual(latest["metadata"]["configuration"]["roi_box_loss_weight"], 2.0)
+        self.assertEqual(latest["metadata"]["resume"]["previous_roi_box_loss_weight"], 1.0)
+        self.assertEqual(latest["epoch_metrics"]["train_loss"], result.train_loss)
+        self.assertEqual(latest["epoch_metrics"]["train_weighted_loss"], result.train_weighted_loss)
+        self.assertEqual(read_resume_checkpoint(self.output / "best.pt").roi_box_loss_weight, 2.0)
+        self.assertIn("Explicit ROI box loss weight override: 1 -> 2", (self.output / "train.log").read_text())
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_invalid_weights_fail_before_building_a_model(self) -> None:
+        for weight in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(weight=weight):
+                config = TrainingConfig(self.dataset, self.manifest, self.output, device="cpu", roi_box_loss_weight=weight)
+                with patch("steelsight.detection.train.build_detector") as build:
+                    with self.assertRaisesRegex(ValueError, "positive and finite"):
+                        run_training(config)
+                    build.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "positive and finite"):
+                    read_resume_checkpoint(self.write_resume_source(roi_box_loss_weight=weight))
+
+    def test_cli_inherits_loss_weight_and_only_allows_an_explicit_override(self) -> None:
+        for recorded, flags, expected in ((None, [], 1.0), (2.0, [], 2.0), (None, ["--roi-box-loss-weight", "2.0"], 2.0)):
+            with self.subTest(recorded=recorded, flags=flags):
+                path = self.write_resume_source(roi_box_loss_weight=recorded)
+                with patch("steelsight.detection.train.run_training") as run:
+                    self.assertEqual(main(["--resume", str(path), "--epochs", "11", "--dry-run", *flags]), 0)
+                self.assertEqual(run.call_args.args[0].roi_box_loss_weight, expected)
+                self.assertEqual(run.call_args.kwargs["allow_roi_box_loss_weight_change"], bool(flags))
 
     def test_cli_inherits_saved_resolution_and_accepts_an_explicit_override(self) -> None:
         path = self.write_resume_source()

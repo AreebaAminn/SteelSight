@@ -10,6 +10,11 @@ from typing import Any
 import numpy as np
 import torch
 
+from steelsight.detection.engine import (
+    DEFAULT_ROI_BOX_LOSS_WEIGHT,
+    validate_roi_box_loss_weight,
+)
+
 RESUME_CONTROLS = (
     "architecture", "initial_weights", "trainable_backbone_layers", "optimizer", "precision",
     "train_split", "evaluation_split", "class_to_id", "manifest_sha256", "determinism", "cublas_workspace_config",
@@ -26,6 +31,7 @@ class ResumeCheckpoint:
     metadata: dict[str, Any]
     training_state: dict[str, Any]
     learning_rate: float
+    roi_box_loss_weight: float = DEFAULT_ROI_BOX_LOSS_WEIGHT
 
 
 def read_resume_checkpoint(path: Path) -> ResumeCheckpoint:
@@ -62,11 +68,13 @@ def read_resume_checkpoint(path: Path) -> ResumeCheckpoint:
         raise ValueError("Checkpoint is missing a positive optimizer learning rate")
     if not isinstance(optimizer.get("state"), dict) or not isinstance(state, dict):
         raise ValueError("Checkpoint contains invalid training state")
-    return ResumeCheckpoint(path, digest, epoch, model, optimizer, metadata, state, float(lr))
+    weight = validate_roi_box_loss_weight(settings.get("roi_box_loss_weight", DEFAULT_ROI_BOX_LOSS_WEIGHT))
+    return ResumeCheckpoint(path, digest, epoch, model, optimizer, metadata, state, float(lr), weight)
 
 
 def validate_resume(
-    checkpoint: ResumeCheckpoint, metadata: dict[str, Any], *, dry_run: bool
+    checkpoint: ResumeCheckpoint, metadata: dict[str, Any], *, dry_run: bool,
+    allow_roi_box_loss_weight_change: bool = False,
 ) -> None:
     """Validate the data, model, and optimizer controls that must match the source run."""
     differences = [name for name in RESUME_CONTROLS if checkpoint.metadata.get(name) != metadata[name]]
@@ -74,6 +82,9 @@ def validate_resume(
     for name in ("dataset_dir", "seed", "batch_size", "device"):
         if saved.get(name) != metadata["configuration"][name]:
             differences.append(name)
+    weight = metadata["configuration"].get("roi_box_loss_weight", DEFAULT_ROI_BOX_LOSS_WEIGHT)
+    if weight != checkpoint.roi_box_loss_weight and not allow_roi_box_loss_weight_change:
+        differences.append("roi_box_loss_weight (use an explicit override to start a new experiment)")
     if differences:
         raise ValueError(f"Incompatible resume settings: {', '.join(differences)}")
     if saved.get("dry_run") and not dry_run:

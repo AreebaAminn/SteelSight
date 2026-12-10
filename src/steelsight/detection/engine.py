@@ -1,6 +1,7 @@
 """Shared detection batching and optimizer steps."""
 
 from collections.abc import Sequence
+from math import isfinite
 
 import torch
 from torch import Tensor
@@ -10,6 +11,14 @@ from torchvision.models.detection import FasterRCNN
 from steelsight.data.detection import DetectionSample, DetectionTarget
 
 DetectionBatch = tuple[list[Tensor], list[DetectionTarget]]
+DEFAULT_ROI_BOX_LOSS_WEIGHT = 1.0
+
+
+def validate_roi_box_loss_weight(value: object) -> float:
+    """Return a valid multiplier for the ROI box regression loss."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value) or value <= 0:
+        raise ValueError("ROI box loss weight must be positive and finite")
+    return float(value)
 
 
 def collate_detection(samples: Sequence[DetectionSample]) -> DetectionBatch:
@@ -18,15 +27,22 @@ def collate_detection(samples: Sequence[DetectionSample]) -> DetectionBatch:
 
 
 def train_batch(
-    model: FasterRCNN, optimizer: Optimizer, batch: DetectionBatch, device: torch.device
+    model: FasterRCNN, optimizer: Optimizer, batch: DetectionBatch, device: torch.device,
+    *, roi_box_loss_weight: float = DEFAULT_ROI_BOX_LOSS_WEIGHT,
 ) -> tuple[dict[str, Tensor], Tensor]:
-    """Update the detector once and return detached losses and their sum."""
+    """Update the detector and return the raw losses and weighted optimization total."""
+    weight = validate_roi_box_loss_weight(roi_box_loss_weight)
     images, targets = batch
     optimizer.zero_grad(set_to_none=True)
     images = [image.to(device) for image in images]
     targets = [{name: value.to(device) for name, value in target.items()} for target in targets]
     losses: dict[str, Tensor] = model(images, targets)
-    total = torch.stack(tuple(losses.values())).sum()
+    weighted_losses = losses
+    if weight != DEFAULT_ROI_BOX_LOSS_WEIGHT:
+        if "loss_box_reg" not in losses:
+            raise RuntimeError("Detector did not return the ROI loss_box_reg term")
+        weighted_losses = {**losses, "loss_box_reg": losses["loss_box_reg"] * weight}
+    total = torch.stack(tuple(weighted_losses.values())).sum()
     if not torch.isfinite(total).item():
         raise RuntimeError(f"Training loss is not finite ({total.item()})")
     total.backward()

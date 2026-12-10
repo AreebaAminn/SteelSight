@@ -28,6 +28,7 @@ class EpochResult:
     learning_rate: float | None = None
     next_learning_rate: float | None = None
     training_duration_seconds: float | None = None
+    train_weighted_loss: float | None = None
 
 
 @contextmanager
@@ -79,7 +80,12 @@ def plot_history(path: Path, history: Sequence[EpochResult]) -> None:
     figure = Figure(figsize=(8, 6), layout="constrained")
     FigureCanvasAgg(figure)
     loss_axis, metric_axis = figure.subplots(2, 1, sharex=True)
-    loss_axis.plot(epochs, [result.train_loss for result in history], color="#356399", marker="o")
+    losses = [result.train_loss for result in history]
+    weighted = [result.train_weighted_loss if result.train_weighted_loss is not None else result.train_loss for result in history]
+    loss_axis.plot(epochs, losses, color="#356399", marker="o", label="Unweighted total")
+    if losses != weighted:
+        loss_axis.plot(epochs, weighted, color="#b54272", linestyle="--", marker="x", label="Weighted total")
+        loss_axis.legend()
     loss_axis.set_ylabel("Mean training loss")
     metric_axis.plot(
         epochs, [result.val_map_50 for result in history], marker="o", markerfacecolor="none",

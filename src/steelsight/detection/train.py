@@ -20,11 +20,16 @@ from time import perf_counter
 import numpy as np
 import torch
 import torchvision
-from torch.utils.data import DataLoader
 from torch.optim.lr_scheduler import ReduceLROnPlateau
+from torch.utils.data import DataLoader
 
 from steelsight.data.detection import CLASS_TO_ID, NEUDETDetectionDataset
-from steelsight.detection.engine import collate_detection, train_batch
+from steelsight.detection.engine import (
+    DEFAULT_ROI_BOX_LOSS_WEIGHT,
+    collate_detection,
+    train_batch,
+    validate_roi_box_loss_weight,
+)
 from steelsight.detection.evaluation import evaluate
 from steelsight.detection.model import (
     ARCHITECTURE,
@@ -38,8 +43,19 @@ from steelsight.detection.model import (
     configure_input_resolution,
     freeze_mobile_backbone,
 )
-from steelsight.detection.reporting import EpochResult, plot_history, save_checkpoint, write_history
-from steelsight.detection.resume import ResumeCheckpoint, capture_rng, read_resume_checkpoint, restore_rng, validate_resume
+from steelsight.detection.reporting import (
+    EpochResult,
+    plot_history,
+    save_checkpoint,
+    write_history,
+)
+from steelsight.detection.resume import (
+    ResumeCheckpoint,
+    capture_rng,
+    read_resume_checkpoint,
+    restore_rng,
+    validate_resume,
+)
 
 DRY_RUN_BATCHES = 2
 BYTES_PER_MIB = 1024**2
@@ -63,6 +79,7 @@ class TrainingConfig:
     lr_scheduler: str = "none"
     early_stopping_patience: int = 0
     input_resolution: int = DEFAULT_INPUT_RESOLUTION
+    roi_box_loss_weight: float = DEFAULT_ROI_BOX_LOSS_WEIGHT
 
 
 def _validate_config(config: TrainingConfig) -> None:
@@ -72,6 +89,7 @@ def _validate_config(config: TrainingConfig) -> None:
         raise ValueError("Input resolution must be a positive integer")
     if not isfinite(config.learning_rate) or config.learning_rate <= 0:
         raise ValueError("Learning rate must be positive and finite")
+    validate_roi_box_loss_weight(config.roi_box_loss_weight)
     if not 0 <= config.seed < 2**32:
         raise ValueError("Seed must be between 0 and 4294967295")
     if config.device not in ("cuda", "cpu"):
@@ -147,7 +165,9 @@ def _report(output: Path, message: str) -> None:
         print(message, file=log)
 
 
-def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = None) -> list[EpochResult]:
+def run_training(
+    config: TrainingConfig, *, resume: ResumeCheckpoint | None = None, allow_roi_box_loss_weight_change: bool = False,
+) -> list[EpochResult]:
     """Run the configured epochs using train for updates and validation for selection."""
     _validate_config(config)
     _seed_run(config.seed)
@@ -162,11 +182,14 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
     metadata = _run_metadata(config, device, end_epoch - completed_epoch, limit)
     metadata["start_epoch"] = completed_epoch + 1
     if resume:
-        validate_resume(resume, metadata, dry_run=config.dry_run)
+        validate_resume(
+            resume, metadata, dry_run=config.dry_run, allow_roi_box_loss_weight_change=allow_roi_box_loss_weight_change,
+        )
         metadata["resume"] = {
             "path": str(resume.path.resolve()), "sha256": resume.sha256, "completed_epoch": resume.epoch,
             "previous_learning_rate": resume.learning_rate, "starting_learning_rate": config.learning_rate,
             "previous_input_resolution": checkpoint_input_resolution(resume.metadata),
+            "previous_roi_box_loss_weight": resume.roi_box_loss_weight,
         }
 
     train_data = NEUDETDetectionDataset(config.dataset_dir, config.manifest, split="train")
@@ -233,6 +256,7 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
     _report(output, f"Manifest: {config.manifest} | {len(train_data)} train, {len(validation_data)} validation")
     long_side = max(DEFAULT_MAX_INPUT_SIZE, config.input_resolution)
     _report(output, f"Detector resize: short side {config.input_resolution} px | long-side cap {long_side} px")
+    _report(output, f"ROI box regression loss weight: {config.roi_box_loss_weight:g}")
     if config.dry_run:
         _report(output, f"Dry run: one epoch with up to {limit} train and {limit} validation batches")
 
@@ -245,6 +269,8 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
     _report(output, f"Trainable MobileNet stages: {config.trainable_backbone_stages} ({backbone_parameters:,} parameters)")
     if resume:
         _report(output, f"Restored {resume.path} at epoch {resume.epoch} | LR {resume.learning_rate:g} -> {config.learning_rate:g}")
+        if resume.roi_box_loss_weight != config.roi_box_loss_weight:
+            _report(output, f"Explicit ROI box loss weight override: {resume.roi_box_loss_weight:g} -> {config.roi_box_loss_weight:g}")
         rng_summary = "restored RNG streams" if rng_restored else f"reseeded RNG | shuffle seed {shuffle_seed}"
         _report(output, f"Resume: {rng_summary} | scheduler state restored: {scheduler_restored}")
     _report(output, f"Scheduler: {config.lr_scheduler} | early-stopping patience: {config.early_stopping_patience}")
@@ -260,10 +286,16 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
         started = perf_counter()
         model.train()
         train_loss = 0.0
+        train_weighted_loss = 0.0
         train_batches = 0
         for batch in islice(train_loader, limit):
-            _, loss = train_batch(model, optimizer, batch, device)
-            train_loss += float(loss.item())
+            losses, weighted = train_batch(model, optimizer, batch, device, roi_box_loss_weight=config.roi_box_loss_weight)
+            weighted_value = float(weighted.item())
+            unweighted_value = weighted_value
+            if config.roi_box_loss_weight != DEFAULT_ROI_BOX_LOSS_WEIGHT:
+                unweighted_value = float(torch.stack(tuple(losses.values())).sum().item())
+            train_loss += unweighted_value
+            train_weighted_loss += weighted_value
             train_batches += 1
         optimizer.zero_grad(set_to_none=True)
         if device.type == "cuda":
@@ -280,6 +312,7 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
         if scheduler is not None:
             scheduler.step(metrics.map_50_95)
         next_lr = float(optimizer.param_groups[0]["lr"])
+        mean_weighted_loss = train_weighted_loss / train_batches
         result = EpochResult(
             epoch=epoch,
             train_batches=train_batches,
@@ -293,6 +326,7 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
             learning_rate=learning_rate,
             next_learning_rate=next_lr,
             training_duration_seconds=training_duration,
+            train_weighted_loss=mean_weighted_loss,
         )
         history.append(result)
         memory = "CPU run"
@@ -300,7 +334,8 @@ def run_training(config: TrainingConfig, *, resume: ResumeCheckpoint | None = No
             memory = f"{allocated:.2f} MiB allocated / {reserved:.2f} MiB reserved"
         _report(
             output,
-            f"Epoch {epoch}/{end_epoch} | loss {result.train_loss:.6f} | val mAP@0.5 {result.val_map_50:.6f}"
+            f"Epoch {epoch}/{end_epoch} | unweighted loss {result.train_loss:.6f}"
+            f" | weighted total loss {mean_weighted_loss:.6f} | val mAP@0.5 {result.val_map_50:.6f}"
             f" | val mAP@0.5:0.95 {result.val_map_50_95:.6f} | {result.duration_seconds:.2f} s"
             f" | peak GPU memory {memory} | {train_batches} train batches, {metrics.images} validation images",
         )
@@ -350,6 +385,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Run one epoch with at most two batches per split")
     parser.add_argument("--input-resolution", type=int, help="Short-side resize target in pixels (fresh run: 320; otherwise inherited)")
     parser.add_argument(
+        "--roi-box-loss-weight", type=float, help="Positive ROI loss multiplier (fresh run: 1.0; otherwise inherited)",
+    )
+    parser.add_argument(
         "--trainable-backbone-stages", type=int, choices=range(MAX_TRAINABLE_BACKBONE_STAGES + 1),
         help="Final MobileNet stages to train (fresh run: 1; otherwise inherited)",
     )
@@ -365,6 +403,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         defaults["trainable_backbone_stages"] = resume.metadata.get("trainable_backbone_layers") if resume else TRAINABLE_BACKBONE_LAYERS
         defaults["learning_rate"] = resume.learning_rate if resume else 0.001
         defaults["input_resolution"] = checkpoint_input_resolution(resume.metadata) if resume else DEFAULT_INPUT_RESOLUTION
+        defaults["roi_box_loss_weight"] = resume.roi_box_loss_weight if resume else DEFAULT_ROI_BOX_LOSS_WEIGHT
+        weight_override = args.roi_box_loss_weight is not None
         for name, default in defaults.items():
             if options[name] is None:
                 options[name] = default
@@ -380,7 +420,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 mode = "dry" if args.dry_run else "train"
                 options["output_dir"] = Path("artifacts/experiments") / f"neudet-backbone-{stages}-{mode}-{timestamp}"
         args.batch_size = options["batch_size"]
-        run_training(TrainingConfig(**options), resume=resume)
+        run_training(TrainingConfig(**options), resume=resume, allow_roi_box_loss_weight_change=weight_override)
     except torch.cuda.OutOfMemoryError as error:
         print(f"CUDA out of memory at batch size {args.batch_size}: {error}", file=sys.stderr)
         return 1
