@@ -11,8 +11,10 @@ from torchvision.models.detection import FasterRCNN
 from steelsight.data.detection import DetectionSample, DetectionTarget
 from steelsight.detection.roi_classification import (
     DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT,
-    forward_with_crazing_weight,
+    DEFAULT_ROI_FOCAL_GAMMA,
+    forward_with_roi_classification_loss,
     validate_crazing_roi_classification_weight,
+    validate_roi_focal_gamma,
 )
 
 DetectionBatch = tuple[list[Tensor], list[DetectionTarget]]
@@ -35,19 +37,23 @@ def train_batch(
     model: FasterRCNN, optimizer: Optimizer, batch: DetectionBatch, device: torch.device,
     *, roi_box_loss_weight: float = DEFAULT_ROI_BOX_LOSS_WEIGHT,
     crazing_roi_classification_weight: float = DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT,
+    roi_focal_gamma: float = DEFAULT_ROI_FOCAL_GAMMA,
 ) -> tuple[dict[str, Tensor], Tensor]:
     """Update the detector and return the raw losses and weighted optimization total."""
     weight = validate_roi_box_loss_weight(roi_box_loss_weight)
     classification_weight = validate_crazing_roi_classification_weight(crazing_roi_classification_weight)
+    gamma = validate_roi_focal_gamma(roi_focal_gamma)
     images, targets = batch
     optimizer.zero_grad(set_to_none=True)
     images = [image.to(device) for image in images]
     targets = [{name: value.to(device) for name, value in target.items()} for target in targets]
-    if classification_weight == DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT:
+    if gamma == DEFAULT_ROI_FOCAL_GAMMA and classification_weight == DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT:
         losses: dict[str, Tensor] = model(images, targets)
         weighted_losses = losses
     else:
-        losses, weighted_classifier = forward_with_crazing_weight(model, images, targets, classification_weight)
+        losses, weighted_classifier = forward_with_roi_classification_loss(
+            model, images, targets, classification_weight, gamma=gamma,
+        )
         weighted_losses = {**losses, "loss_classifier": weighted_classifier}
     if weight != DEFAULT_ROI_BOX_LOSS_WEIGHT:
         if "loss_box_reg" not in losses:

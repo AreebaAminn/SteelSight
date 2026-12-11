@@ -16,7 +16,9 @@ from steelsight.detection.engine import (
 )
 from steelsight.detection.roi_classification import (
     DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT,
+    DEFAULT_ROI_FOCAL_GAMMA,
     validate_crazing_roi_classification_weight,
+    validate_roi_focal_gamma,
 )
 
 RESUME_CONTROLS = (
@@ -37,6 +39,7 @@ class ResumeCheckpoint:
     learning_rate: float
     roi_box_loss_weight: float = DEFAULT_ROI_BOX_LOSS_WEIGHT
     crazing_roi_classification_weight: float = DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT
+    roi_focal_gamma: float = DEFAULT_ROI_FOCAL_GAMMA
 
 
 def read_resume_checkpoint(path: Path) -> ResumeCheckpoint:
@@ -77,13 +80,15 @@ def read_resume_checkpoint(path: Path) -> ResumeCheckpoint:
     classification_weight = validate_crazing_roi_classification_weight(
         settings.get("crazing_roi_classification_weight", DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT)
     )
-    return ResumeCheckpoint(path, digest, epoch, model, optimizer, metadata, state, float(lr), weight, classification_weight)
+    gamma = validate_roi_focal_gamma(settings.get("roi_focal_gamma", DEFAULT_ROI_FOCAL_GAMMA))
+    return ResumeCheckpoint(path, digest, epoch, model, optimizer, metadata, state, float(lr), weight, classification_weight, gamma)
 
 
 def validate_resume(
     checkpoint: ResumeCheckpoint, metadata: dict[str, Any], *, dry_run: bool,
     allow_roi_box_loss_weight_change: bool = False,
     allow_crazing_roi_classification_weight_change: bool = False,
+    allow_roi_focal_gamma_change: bool = False,
 ) -> None:
     """Validate the data, model, and optimizer controls that must match the source run."""
     differences = [name for name in RESUME_CONTROLS if checkpoint.metadata.get(name) != metadata[name]]
@@ -97,6 +102,9 @@ def validate_resume(
     classification_weight = metadata["configuration"].get("crazing_roi_classification_weight", DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT)
     if classification_weight != checkpoint.crazing_roi_classification_weight and not allow_crazing_roi_classification_weight_change:
         differences.append("crazing_roi_classification_weight (use an explicit override to start a new experiment)")
+    gamma = metadata["configuration"].get("roi_focal_gamma", DEFAULT_ROI_FOCAL_GAMMA)
+    if gamma != checkpoint.roi_focal_gamma and not allow_roi_focal_gamma_change:
+        differences.append("roi_focal_gamma (use an explicit override to start a new experiment)")
     if differences:
         raise ValueError(f"Incompatible resume settings: {', '.join(differences)}")
     if saved.get("dry_run") and not dry_run:

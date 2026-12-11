@@ -1,4 +1,4 @@
-"""Weight the sampled crazing contributions to Faster R-CNN ROI classification."""
+"""Optional objectives for sampled Faster R-CNN ROI classification targets."""
 
 from math import isfinite
 
@@ -10,6 +10,7 @@ from torchvision.models.detection import FasterRCNN  # type: ignore[import-untyp
 from steelsight.data.detection import CLASS_TO_ID, DetectionTarget
 
 DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT = 1.0
+DEFAULT_ROI_FOCAL_GAMMA = 0.0
 CRAZING_ID = CLASS_TO_ID["crazing"]
 
 
@@ -20,18 +21,41 @@ def validate_crazing_roi_classification_weight(value: object) -> float:
     return float(value)
 
 
-def crazing_weighted_cross_entropy(logits: Tensor, labels: Tensor, weight: float) -> Tensor:
-    """Normalize by the sampled proposal count, the same denominator as native CE."""
+def validate_roi_focal_gamma(value: object) -> float:
+    """Return a nonnegative finite focal exponent."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value) or value < 0:
+        raise ValueError("ROI focal gamma must be nonnegative and finite")
+    return float(value)
+
+
+def roi_classification_loss(
+    logits: Tensor, labels: Tensor, weight: float = DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT,
+    *, gamma: float = DEFAULT_ROI_FOCAL_GAMMA,
+) -> Tensor:
+    """Compute mean ROI loss, with optional focusing and crazing target weighting."""
     weight = validate_crazing_roi_classification_weight(weight)
-    if weight == DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT:
-        return F.cross_entropy(logits, labels)
-    class_weights = logits.new_ones(logits.shape[-1])
-    class_weights[CRAZING_ID] = weight
-    return F.cross_entropy(logits, labels, weight=class_weights, reduction="sum") / labels.numel()
+    gamma = validate_roi_focal_gamma(gamma)
+    if gamma == DEFAULT_ROI_FOCAL_GAMMA:
+        if weight == DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT:
+            return F.cross_entropy(logits, labels)
+        class_weights = logits.new_ones(logits.shape[-1])
+        class_weights[CRAZING_ID] = weight
+        return F.cross_entropy(logits, labels, weight=class_weights, reduction="sum") / labels.numel()
+
+    ce = F.cross_entropy(logits, labels, reduction="none")
+    # expm1 retains precision near p_t=1. Avoid a singular power derivative
+    # at exactly zero CE for fractional gamma, where focal loss and its gradient are zero.
+    zero_ce = ce == 0
+    modulation = (-torch.expm1(-ce)).masked_fill(zero_ce, 1).pow(gamma).masked_fill(zero_ce, 0)
+    terms = modulation * ce
+    if weight != DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT:
+        terms = torch.where(labels == CRAZING_ID, terms * weight, terms)
+    return terms.mean()
 
 
-def forward_with_crazing_weight(
+def forward_with_roi_classification_loss(
     model: FasterRCNN, images: list[Tensor], targets: list[DetectionTarget], weight: float,
+    *, gamma: float = DEFAULT_ROI_FOCAL_GAMMA,
 ) -> tuple[dict[str, Tensor], Tensor]:
     """Observe the native sampled labels and logits and return an alternate classifier loss."""
     heads = model.roi_heads
@@ -66,4 +90,4 @@ def forward_with_crazing_weight(
     if len(sampled_labels) != 1 or len(logits) != 1:
         raise RuntimeError("Expected one native ROI sampling and classification pass")
     labels = torch.cat(sampled_labels[0])
-    return losses, crazing_weighted_cross_entropy(logits[0], labels, weight)
+    return losses, roi_classification_loss(logits[0], labels, weight, gamma=gamma)

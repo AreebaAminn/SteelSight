@@ -421,6 +421,33 @@ foreach ($arm in 'weight-1', 'weight-1.5') {
 
 Use confidence `0.30` and IoU `0.50` as the primary non-wide recall comparison, with IoU `0.75` as a localization check. Compare the absolute change in non-wide true positives and overall crazing false positives at each common cutoff. Use crazing AP and precision/F1 to assess the trade-off, and review overall and other class AP for regressions. A recall increase alone is insufficient evidence of better recognition. CUDA ROI Align backward can be nondeterministic even when both arms restore the same RNG streams.
 
+## Milestone 15 · ROI focal loss
+
+The [Milestone 14 results](docs/research/milestone-14-results.md) showed that crazing class weighting increased non-wide recall but also added 62 false positives at confidence `0.30` and IoU `0.50`. Milestone 15 tests whether focusing ROI classification on harder sampled examples improves that trade-off.
+
+`--roi-focal-gamma 0.0` retains native cross-entropy when the crazing weight is `1.0`. Positive gamma multiplies each sampled ROI's cross-entropy by `(1 - p_t)^gamma`, where `p_t` is the predicted probability of its sampled target class. Gradients flow through this factor. The objective averages over all sampled ROIs, including background. An optional crazing weight scales the focal terms for crazing targets only. Both arms below use a crazing weight of `1.0` and ROI box weight `2.0`. The RPN, box regression objective, inference, NMS, and score filtering keep their existing behavior.
+
+The parent checkpoint supplies the weights, optimizer, and RNG state for both arms. Checkpoints save gamma, and a resume inherits the saved value. Legacy checkpoints imply gamma `0.0`. An explicit change is recorded in the new checkpoint metadata and training log. History keeps the sum of the native detector losses separate from the objective used for backward.
+
+These PowerShell commands run epochs 29–33 from the same epoch-28 parent. For a bounded CUDA check, add `--dry-run` to each command and choose fresh output directories. A dry run processes up to two train batches and two validation images per arm.
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$parent = 'artifacts/experiments/neudet-roi-box-loss-weight/weight-2/best.pt'
+$run = 'artifacts/experiments/neudet-roi-focal-loss'
+$shared = @('--resume', $parent, '--epochs', '33', '--input-resolution', '640',
+    '--trainable-backbone-stages', '2', '--batch-size', '1', '--seed', '42',
+    '--learning-rate', '0.00015', '--roi-box-loss-weight', '2.0',
+    '--crazing-roi-classification-weight', '1.0', '--lr-scheduler', 'none',
+    '--early-stopping-patience', '0', '--device', 'cuda')
+& $python -m steelsight.detection.train @shared --roi-focal-gamma 0.0 --output-dir "$run/gamma-0"
+if ($LASTEXITCODE -ne 0) { throw 'Gamma-0 control training failed' }
+& $python -m steelsight.detection.train @shared --roi-focal-gamma 2.0 --output-dir "$run/gamma-2"
+if ($LASTEXITCODE -ne 0) { throw 'Gamma-2 candidate training failed' }
+```
+
+After training, use the same validation commands and settings as Milestone 14 with `gamma-0` and `gamma-2` in place of the two weight directories. Compare overall and class AP at IoU `0.50`, `0.75`, and `0.50:0.95`. At confidence `0.30` and IoU `0.50`, compare absolute crazing false positives, precision, F1, and non-wide recall. The saved Milestone 14 control offers a historical cross-entropy reference. The proposed paired run records both arms on the same code revision. CUDA ROI Align backward can still introduce run-to-run differences.
+
 ## Repository layout
 
 | Path | Purpose |
