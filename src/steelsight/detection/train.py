@@ -56,6 +56,10 @@ from steelsight.detection.resume import (
     restore_rng,
     validate_resume,
 )
+from steelsight.detection.roi_classification import (
+    DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT,
+    validate_crazing_roi_classification_weight,
+)
 
 DRY_RUN_BATCHES = 2
 BYTES_PER_MIB = 1024**2
@@ -80,6 +84,7 @@ class TrainingConfig:
     early_stopping_patience: int = 0
     input_resolution: int = DEFAULT_INPUT_RESOLUTION
     roi_box_loss_weight: float = DEFAULT_ROI_BOX_LOSS_WEIGHT
+    crazing_roi_classification_weight: float = DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT
 
 
 def _validate_config(config: TrainingConfig) -> None:
@@ -90,6 +95,7 @@ def _validate_config(config: TrainingConfig) -> None:
     if not isfinite(config.learning_rate) or config.learning_rate <= 0:
         raise ValueError("Learning rate must be positive and finite")
     validate_roi_box_loss_weight(config.roi_box_loss_weight)
+    validate_crazing_roi_classification_weight(config.crazing_roi_classification_weight)
     if not 0 <= config.seed < 2**32:
         raise ValueError("Seed must be between 0 and 4294967295")
     if config.device not in ("cuda", "cpu"):
@@ -167,6 +173,7 @@ def _report(output: Path, message: str) -> None:
 
 def run_training(
     config: TrainingConfig, *, resume: ResumeCheckpoint | None = None, allow_roi_box_loss_weight_change: bool = False,
+    allow_crazing_roi_classification_weight_change: bool = False,
 ) -> list[EpochResult]:
     """Run the configured epochs using train for updates and validation for selection."""
     _validate_config(config)
@@ -184,12 +191,17 @@ def run_training(
     if resume:
         validate_resume(
             resume, metadata, dry_run=config.dry_run, allow_roi_box_loss_weight_change=allow_roi_box_loss_weight_change,
+            allow_crazing_roi_classification_weight_change=allow_crazing_roi_classification_weight_change,
         )
         metadata["resume"] = {
             "path": str(resume.path.resolve()), "sha256": resume.sha256, "completed_epoch": resume.epoch,
             "previous_learning_rate": resume.learning_rate, "starting_learning_rate": config.learning_rate,
             "previous_input_resolution": checkpoint_input_resolution(resume.metadata),
             "previous_roi_box_loss_weight": resume.roi_box_loss_weight,
+            "previous_crazing_roi_classification_weight": resume.crazing_roi_classification_weight,
+            "crazing_roi_classification_weight_overridden": (
+                resume.crazing_roi_classification_weight != config.crazing_roi_classification_weight
+            ),
         }
 
     train_data = NEUDETDetectionDataset(config.dataset_dir, config.manifest, split="train")
@@ -257,6 +269,7 @@ def run_training(
     long_side = max(DEFAULT_MAX_INPUT_SIZE, config.input_resolution)
     _report(output, f"Detector resize: short side {config.input_resolution} px | long-side cap {long_side} px")
     _report(output, f"ROI box regression loss weight: {config.roi_box_loss_weight:g}")
+    _report(output, f"Crazing ROI classification weight: {config.crazing_roi_classification_weight:g}")
     if config.dry_run:
         _report(output, f"Dry run: one epoch with up to {limit} train and {limit} validation batches")
 
@@ -271,6 +284,11 @@ def run_training(
         _report(output, f"Restored {resume.path} at epoch {resume.epoch} | LR {resume.learning_rate:g} -> {config.learning_rate:g}")
         if resume.roi_box_loss_weight != config.roi_box_loss_weight:
             _report(output, f"Explicit ROI box loss weight override: {resume.roi_box_loss_weight:g} -> {config.roi_box_loss_weight:g}")
+        if resume.crazing_roi_classification_weight != config.crazing_roi_classification_weight:
+            _report(
+                output, f"Explicit crazing ROI classification override: {resume.crazing_roi_classification_weight:g}"
+                f" -> {config.crazing_roi_classification_weight:g}",
+            )
         rng_summary = "restored RNG streams" if rng_restored else f"reseeded RNG | shuffle seed {shuffle_seed}"
         _report(output, f"Resume: {rng_summary} | scheduler state restored: {scheduler_restored}")
     _report(output, f"Scheduler: {config.lr_scheduler} | early-stopping patience: {config.early_stopping_patience}")
@@ -289,10 +307,14 @@ def run_training(
         train_weighted_loss = 0.0
         train_batches = 0
         for batch in islice(train_loader, limit):
-            losses, weighted = train_batch(model, optimizer, batch, device, roi_box_loss_weight=config.roi_box_loss_weight)
+            losses, weighted = train_batch(
+                model, optimizer, batch, device, roi_box_loss_weight=config.roi_box_loss_weight,
+                crazing_roi_classification_weight=config.crazing_roi_classification_weight,
+            )
             weighted_value = float(weighted.item())
             unweighted_value = weighted_value
-            if config.roi_box_loss_weight != DEFAULT_ROI_BOX_LOSS_WEIGHT:
+            if (config.roi_box_loss_weight != DEFAULT_ROI_BOX_LOSS_WEIGHT
+                    or config.crazing_roi_classification_weight != DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT):
                 unweighted_value = float(torch.stack(tuple(losses.values())).sum().item())
             train_loss += unweighted_value
             train_weighted_loss += weighted_value
@@ -388,6 +410,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--roi-box-loss-weight", type=float, help="Positive ROI loss multiplier (fresh run: 1.0; otherwise inherited)",
     )
     parser.add_argument(
+        "--crazing-roi-classification-weight", type=float,
+        help="Positive multiplier on crazing ROI targets (fresh run: 1.0; otherwise inherited)",
+    )
+    parser.add_argument(
         "--trainable-backbone-stages", type=int, choices=range(MAX_TRAINABLE_BACKBONE_STAGES + 1),
         help="Final MobileNet stages to train (fresh run: 1; otherwise inherited)",
     )
@@ -404,7 +430,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         defaults["learning_rate"] = resume.learning_rate if resume else 0.001
         defaults["input_resolution"] = checkpoint_input_resolution(resume.metadata) if resume else DEFAULT_INPUT_RESOLUTION
         defaults["roi_box_loss_weight"] = resume.roi_box_loss_weight if resume else DEFAULT_ROI_BOX_LOSS_WEIGHT
+        defaults["crazing_roi_classification_weight"] = (
+            resume.crazing_roi_classification_weight if resume else DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT
+        )
         weight_override = args.roi_box_loss_weight is not None
+        classification_override = args.crazing_roi_classification_weight is not None
         for name, default in defaults.items():
             if options[name] is None:
                 options[name] = default
@@ -420,7 +450,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 mode = "dry" if args.dry_run else "train"
                 options["output_dir"] = Path("artifacts/experiments") / f"neudet-backbone-{stages}-{mode}-{timestamp}"
         args.batch_size = options["batch_size"]
-        run_training(TrainingConfig(**options), resume=resume, allow_roi_box_loss_weight_change=weight_override)
+        run_training(
+            TrainingConfig(**options), resume=resume, allow_roi_box_loss_weight_change=weight_override,
+            allow_crazing_roi_classification_weight_change=classification_override,
+        )
     except torch.cuda.OutOfMemoryError as error:
         print(f"CUDA out of memory at batch size {args.batch_size}: {error}", file=sys.stderr)
         return 1

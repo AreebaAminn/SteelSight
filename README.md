@@ -262,6 +262,36 @@ if ($LASTEXITCODE -ne 0) { throw 'ROI weight 2.0 training failed' }
 
 The comparison re-scores both selected checkpoints on the same 270 validation images with identical postprocessing. Compare overall and per-class AP@0.75 first, then inspect AP@0.50 and AP@0.50:0.95 for regressions. A larger ROI loss multiplier can affect predictions from other heads through shared features. The pair covers one seed and the CUDA ROI Align backward kernel uses the project's warning-only determinism policy. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/stable/notes/randomness.html)
 
+## Audit crazing RPN proposal recall
+
+This validation-only audit reads proposals returned by the standard Faster R-CNN RPN and the final detections from the same evaluation pass. It compares each crazing ground-truth box with all proposals in resized-image coordinates. Shape comes from the original box, with width divided by height of at least `1.5` classified as wide. For final recall, the audit matches detections with confidence of at least `0.30` in descending score order, using one-to-one same-class matching across both shape groups at each IoU threshold.
+
+```powershell
+.\.venv\Scripts\python.exe -m steelsight.detection.proposal_audit --checkpoint 'artifacts/experiments/neudet-roi-box-loss-weight/weight-2/best.pt' --manifest 'data/processed/NEU-DET/splits/seed-42.json' --device cuda --output-dir 'artifacts/evaluations/neudet-crazing-proposal-audit'
+```
+
+Use a fresh output directory for each rerun. `summary.json` records checkpoint and manifest provenance, inference settings, and per-box results. `summary.csv` records recall and separates final misses by proposal coverage. `per-ground-truth.csv` includes each box's original coordinates, zero-based annotation index, maximum proposal IoU, and final matched IoUs. Proposal recall is calculated independently per ground-truth box. A single proposal can cover multiple objects, and the ROI head can refine a proposal that starts below the evaluation IoU.
+
+### Trace crazing through the ROI heads
+
+The ROI audit captures predictor scores and class-specific boxes from the normal Faster R-CNN evaluation pass. It checks its filtering replay against the model output on every validation image and checks ordinary inference without hooks or targets on representative images. The audit groups boxes by original width divided by height, with tall at or below `2/3`, balanced between `2/3` and `1.5`, and wide at or above `1.5`.
+
+```powershell
+.\.venv\Scripts\python.exe -m steelsight.detection.roi_audit --checkpoint 'artifacts/experiments/neudet-roi-box-loss-weight/weight-2/best.pt' --manifest 'data/processed/NEU-DET/splits/seed-42.json' --device cuda --output-dir 'artifacts/evaluations/neudet-crazing-roi-stage-audit'
+```
+
+`summary.json` and `summary.csv` count objects at each stage. Each row in `per-ground-truth.csv` covers one annotation at one IoU threshold. Use the `image` and `gt_index` fields to join it to `image-evidence.json`, which stores resized proposals, clipped class-specific refinements and scores, filter masks, and final original-coordinate detections. Candidate arrays are ordered by proposal and class ID. Counts prefixed with `from_qualifying_proposal_` track candidates that descend from a proposal already meeting the requested IoU for that object. The `non-wide` row combines balanced and tall measurements. Final matching considers all crazing boxes within each image before grouping by shape.
+
+### Compare crazing postprocessing settings
+
+The experiment reuses the ROI audit's decoded, clipped candidates before NMS. It verifies exact native inference on every validation image, varies only crazing NMS, and keeps the native minimum size, score floor, other-class NMS, and global detection cap. COCO AP uses the same native score floor for every NMS setting. The confidence grid is applied to crazing after NMS and the cap for separate operating-point measurements.
+
+```powershell
+.\.venv\Scripts\python.exe -m steelsight.detection.crazing_postprocess --checkpoint 'artifacts/experiments/neudet-roi-box-loss-weight/weight-2/best.pt' --manifest 'data/processed/NEU-DET/splits/seed-42.json' --device cuda --output-dir 'artifacts/evaluations/neudet-crazing-postprocessing'
+```
+
+Use a fresh output directory for reruns. The CLI accepts `--crazing-nms` and `--confidences` lists and always includes the checkpoint's native NMS setting for parity. `ap.csv` contains overall and per-class COCO AP. `operating-points.csv` contains precision, recall, F1, and counts per IoU and shape. Matching considers all crazing boxes in an image together. Shape rows group true positives and false negatives by ground-truth shape and false positives by prediction shape. `summary.json` records the settings and checkpoint and manifest provenance.
+
 ## NEU-DET research report
 
 The [Faster R-CNN research report](docs/experiments/neudet-faster-rcnn.md) consolidates the five saved validation checkpoints, class-level AP, experiment controls, and GPU measurements. At 640 pixels, the paired run increased AP@0.50:0.95 by 0.004917 while AP@0.75 fell for crazing and rolled-in scale and improved for scratches.
@@ -353,6 +383,43 @@ if ($LASTEXITCODE -ne 0) { throw 'Cosine-40 training failed' }
 ```
 
 `training.json` records the recipe, planned and effective settings, selected epoch, checkpoint size and GPU memory. `ultralytics/results.csv` records losses, learning rates and native validation metrics, and `ultralytics/results.png` and `BoxPR_curve.png` show training curves and native precision-recall curves. `common-coco/comparison-yolo.csv` and `comparison-*.csv` report overall and per-class shared COCO AP and deltas. `common-coco/summary.json` also records latency, inference peak GPU memory, and checkpoint metadata for the comparisons. The [research report](docs/experiments/neudet-yolo26n-diagnostic.md#milestone-11-cosine-40-experiment) records the bounded verification and full-validation reference results.
+
+## Milestone 14 · Crazing ROI classification weight
+
+The ROI audit attributed 14 of 26 recoverable non-wide crazing misses to low confidence. This experiment tests whether weighting crazing targets during training recovers some of those misses at the same operating thresholds, and measures the cost in false positives. Both arms keep native Faster R-CNN inference and NMS at IoU `0.50`.
+
+`--crazing-roi-classification-weight` multiplies the classification cross-entropy of sampled ROI proposals whose assigned target is crazing. The loss is still divided by the total number of sampled proposals. Background and other class contributions keep their original coefficients, and neither the RPN losses nor ROI box regression is scaled by this setting. Weight `1.0` uses TorchVision's native objective directly. Logs and history distinguish the raw sum of the four detector losses from the weighted total used for the optimizer. A resume inherits the saved weight, with `1.0` for legacy checkpoints. An explicit CLI override records the old and new values in run and checkpoint metadata.
+
+From the project root, the following commands continue the same epoch-28 checkpoint for five additional epochs through epoch 33 on the seed-42 split. Both arms restore the saved optimizer and RNG streams and use the same fixed SGD learning rate, 640-pixel resize, two trainable MobileNet stages, batch size 1, and ROI box weight `2.0`. Each arm selects its best new epoch by validation mAP@0.50:0.95. For a bounded CUDA preflight, add `--dry-run` and use fresh output directories such as `dry-weight-1` and `dry-weight-1.5`. It runs up to two train and two validation batches per arm.
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$parent = 'artifacts/experiments/neudet-roi-box-loss-weight/weight-2/best.pt'
+$run = 'artifacts/experiments/neudet-crazing-roi-classification-weight'
+$shared = @('--resume', $parent, '--epochs', '33', '--input-resolution', '640',
+    '--trainable-backbone-stages', '2', '--batch-size', '1', '--seed', '42',
+    '--learning-rate', '0.00015', '--roi-box-loss-weight', '2.0', '--lr-scheduler', 'none',
+    '--early-stopping-patience', '0', '--device', 'cuda')
+& $python -m steelsight.detection.train @shared --crazing-roi-classification-weight 1.0 --output-dir "$run/weight-1"
+if ($LASTEXITCODE -ne 0) { throw 'Control training failed' }
+& $python -m steelsight.detection.train @shared --crazing-roi-classification-weight 1.5 --output-dir "$run/weight-1.5"
+if ($LASTEXITCODE -ne 0) { throw 'Candidate training failed' }
+```
+
+After both runs finish, compare best checkpoints on the same 270 validation images. The shared evaluator uses the native score floor for both checkpoints and reports overall and all six class AP values at IoU `0.50`, `0.75`, and `0.50:0.95`. Separately, the operating-point audit uses the same confidence cutoffs for both checkpoints and reports crazing precision, recall, F1, and TP/FP/FN counts at IoU `0.50` and `0.75`, including recall grouped by ground-truth shape. Wide boxes have original width/height of at least `1.5`. The test split remains held out.
+
+```powershell
+& $python -m steelsight.detection.evaluate --compare-to "$run/weight-1/best.pt" `
+    --checkpoint "$run/weight-1.5/best.pt" --output-dir "$run/comparison"
+if ($LASTEXITCODE -ne 0) { throw 'Paired COCO evaluation failed' }
+foreach ($arm in 'weight-1', 'weight-1.5') {
+    & $python -m steelsight.detection.crazing_postprocess --checkpoint "$run/$arm/best.pt" `
+        --crazing-nms 0.50 --confidences 0.10 0.20 0.30 --output-dir "$run/$arm/operating-points"
+    if ($LASTEXITCODE -ne 0) { throw "Operating-point evaluation failed for $arm" }
+}
+```
+
+Use confidence `0.30` and IoU `0.50` as the primary non-wide recall comparison, with IoU `0.75` as a localization check. Compare the absolute change in non-wide true positives and overall crazing false positives at each common cutoff. Use crazing AP and precision/F1 to assess the trade-off, and review overall and other class AP for regressions. A recall increase alone is insufficient evidence of better recognition. CUDA ROI Align backward can be nondeterministic even when both arms restore the same RNG streams.
 
 ## Repository layout
 
