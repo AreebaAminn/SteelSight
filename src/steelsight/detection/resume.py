@@ -15,8 +15,11 @@ from steelsight.detection.engine import (
     validate_roi_box_loss_weight,
 )
 from steelsight.detection.roi_classification import (
+    CRAZING_HARD_NEGATIVE_FRACTION,
+    DEFAULT_CRAZING_HARD_NEGATIVE_WEIGHT,
     DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT,
     DEFAULT_ROI_FOCAL_GAMMA,
+    validate_crazing_hard_negative_weight,
     validate_crazing_roi_classification_weight,
     validate_roi_focal_gamma,
 )
@@ -40,6 +43,7 @@ class ResumeCheckpoint:
     roi_box_loss_weight: float = DEFAULT_ROI_BOX_LOSS_WEIGHT
     crazing_roi_classification_weight: float = DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT
     roi_focal_gamma: float = DEFAULT_ROI_FOCAL_GAMMA
+    crazing_hard_negative_weight: float = DEFAULT_CRAZING_HARD_NEGATIVE_WEIGHT
 
 
 def read_resume_checkpoint(path: Path) -> ResumeCheckpoint:
@@ -81,7 +85,15 @@ def read_resume_checkpoint(path: Path) -> ResumeCheckpoint:
         settings.get("crazing_roi_classification_weight", DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT)
     )
     gamma = validate_roi_focal_gamma(settings.get("roi_focal_gamma", DEFAULT_ROI_FOCAL_GAMMA))
-    return ResumeCheckpoint(path, digest, epoch, model, optimizer, metadata, state, float(lr), weight, classification_weight, gamma)
+    hard_negative_weight = validate_crazing_hard_negative_weight(
+        settings.get("crazing_hard_negative_weight", DEFAULT_CRAZING_HARD_NEGATIVE_WEIGHT)
+    )
+    if settings.get("crazing_hard_negative_fraction", CRAZING_HARD_NEGATIVE_FRACTION) != CRAZING_HARD_NEGATIVE_FRACTION:
+        raise ValueError("Checkpoint crazing hard-negative fraction must be 0.25")
+    return ResumeCheckpoint(
+        path, digest, epoch, model, optimizer, metadata, state, float(lr),
+        weight, classification_weight, gamma, hard_negative_weight,
+    )
 
 
 def validate_resume(
@@ -89,6 +101,7 @@ def validate_resume(
     allow_roi_box_loss_weight_change: bool = False,
     allow_crazing_roi_classification_weight_change: bool = False,
     allow_roi_focal_gamma_change: bool = False,
+    allow_crazing_hard_negative_weight_change: bool = False,
 ) -> None:
     """Validate the data, model, and optimizer controls that must match the source run."""
     differences = [name for name in RESUME_CONTROLS if checkpoint.metadata.get(name) != metadata[name]]
@@ -105,6 +118,9 @@ def validate_resume(
     gamma = metadata["configuration"].get("roi_focal_gamma", DEFAULT_ROI_FOCAL_GAMMA)
     if gamma != checkpoint.roi_focal_gamma and not allow_roi_focal_gamma_change:
         differences.append("roi_focal_gamma (use an explicit override to start a new experiment)")
+    hard_negative_weight = metadata["configuration"].get("crazing_hard_negative_weight", DEFAULT_CRAZING_HARD_NEGATIVE_WEIGHT)
+    if hard_negative_weight != checkpoint.crazing_hard_negative_weight and not allow_crazing_hard_negative_weight_change:
+        differences.append("crazing_hard_negative_weight (use an explicit override to start a new experiment)")
     if differences:
         raise ValueError(f"Incompatible resume settings: {', '.join(differences)}")
     if saved.get("dry_run") and not dry_run:

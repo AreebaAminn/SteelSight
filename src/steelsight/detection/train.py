@@ -57,8 +57,11 @@ from steelsight.detection.resume import (
     validate_resume,
 )
 from steelsight.detection.roi_classification import (
+    CRAZING_HARD_NEGATIVE_FRACTION,
+    DEFAULT_CRAZING_HARD_NEGATIVE_WEIGHT,
     DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT,
     DEFAULT_ROI_FOCAL_GAMMA,
+    validate_crazing_hard_negative_weight,
     validate_crazing_roi_classification_weight,
     validate_roi_focal_gamma,
 )
@@ -88,6 +91,7 @@ class TrainingConfig:
     roi_box_loss_weight: float = DEFAULT_ROI_BOX_LOSS_WEIGHT
     crazing_roi_classification_weight: float = DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT
     roi_focal_gamma: float = DEFAULT_ROI_FOCAL_GAMMA
+    crazing_hard_negative_weight: float = DEFAULT_CRAZING_HARD_NEGATIVE_WEIGHT
 
 
 def _validate_config(config: TrainingConfig) -> None:
@@ -100,6 +104,7 @@ def _validate_config(config: TrainingConfig) -> None:
     validate_roi_box_loss_weight(config.roi_box_loss_weight)
     validate_crazing_roi_classification_weight(config.crazing_roi_classification_weight)
     validate_roi_focal_gamma(config.roi_focal_gamma)
+    validate_crazing_hard_negative_weight(config.crazing_hard_negative_weight)
     if not 0 <= config.seed < 2**32:
         raise ValueError("Seed must be between 0 and 4294967295")
     if config.device not in ("cuda", "cpu"):
@@ -140,6 +145,7 @@ def _run_metadata(
         name: str(value.resolve()) if isinstance(value, Path) else value
         for name, value in asdict(config).items()
     }
+    options["crazing_hard_negative_fraction"] = CRAZING_HARD_NEGATIVE_FRACTION
     return {
         "configuration": options,
         "effective_epochs": epochs,
@@ -179,6 +185,7 @@ def run_training(
     config: TrainingConfig, *, resume: ResumeCheckpoint | None = None, allow_roi_box_loss_weight_change: bool = False,
     allow_crazing_roi_classification_weight_change: bool = False,
     allow_roi_focal_gamma_change: bool = False,
+    allow_crazing_hard_negative_weight_change: bool = False,
 ) -> list[EpochResult]:
     """Run the configured epochs using train for updates and validation for selection."""
     _validate_config(config)
@@ -198,6 +205,7 @@ def run_training(
             resume, metadata, dry_run=config.dry_run, allow_roi_box_loss_weight_change=allow_roi_box_loss_weight_change,
             allow_crazing_roi_classification_weight_change=allow_crazing_roi_classification_weight_change,
             allow_roi_focal_gamma_change=allow_roi_focal_gamma_change,
+            allow_crazing_hard_negative_weight_change=allow_crazing_hard_negative_weight_change,
         )
         metadata["resume"] = {
             "path": str(resume.path.resolve()), "sha256": resume.sha256, "completed_epoch": resume.epoch,
@@ -210,6 +218,10 @@ def run_training(
             ),
             "previous_roi_focal_gamma": resume.roi_focal_gamma,
             "roi_focal_gamma_overridden": resume.roi_focal_gamma != config.roi_focal_gamma,
+            "previous_crazing_hard_negative_weight": resume.crazing_hard_negative_weight,
+            "crazing_hard_negative_weight_overridden": (
+                resume.crazing_hard_negative_weight != config.crazing_hard_negative_weight
+            ),
         }
 
     train_data = NEUDETDetectionDataset(config.dataset_dir, config.manifest, split="train")
@@ -279,6 +291,7 @@ def run_training(
     _report(output, f"ROI box regression loss weight: {config.roi_box_loss_weight:g}")
     _report(output, f"Crazing ROI classification weight: {config.crazing_roi_classification_weight:g}")
     _report(output, f"ROI focal gamma: {config.roi_focal_gamma:g}")
+    _report(output, f"Crazing hard-negative weight: {config.crazing_hard_negative_weight:g} | fraction: {CRAZING_HARD_NEGATIVE_FRACTION:g}")
     if config.dry_run:
         _report(output, f"Dry run: one epoch with up to {limit} train and {limit} validation batches")
 
@@ -300,6 +313,11 @@ def run_training(
             )
         if resume.roi_focal_gamma != config.roi_focal_gamma:
             _report(output, f"Explicit ROI focal gamma override: {resume.roi_focal_gamma:g} -> {config.roi_focal_gamma:g}")
+        if resume.crazing_hard_negative_weight != config.crazing_hard_negative_weight:
+            _report(
+                output, f"Explicit crazing hard-negative weight override: {resume.crazing_hard_negative_weight:g}"
+                f" -> {config.crazing_hard_negative_weight:g}",
+            )
         rng_summary = "restored RNG streams" if rng_restored else f"reseeded RNG | shuffle seed {shuffle_seed}"
         _report(output, f"Resume: {rng_summary} | scheduler state restored: {scheduler_restored}")
     _report(output, f"Scheduler: {config.lr_scheduler} | early-stopping patience: {config.early_stopping_patience}")
@@ -310,6 +328,7 @@ def run_training(
         config.roi_box_loss_weight != DEFAULT_ROI_BOX_LOSS_WEIGHT
         or config.crazing_roi_classification_weight != DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT
         or config.roi_focal_gamma != DEFAULT_ROI_FOCAL_GAMMA
+        or config.crazing_hard_negative_weight != DEFAULT_CRAZING_HARD_NEGATIVE_WEIGHT
     )
     for epoch in range(completed_epoch + 1, end_epoch + 1):
         learning_rate = float(optimizer.param_groups[0]["lr"])
@@ -327,6 +346,7 @@ def run_training(
                 model, optimizer, batch, device, roi_box_loss_weight=config.roi_box_loss_weight,
                 crazing_roi_classification_weight=config.crazing_roi_classification_weight,
                 roi_focal_gamma=config.roi_focal_gamma,
+                crazing_hard_negative_weight=config.crazing_hard_negative_weight,
             )
             weighted_value = float(weighted.item())
             unweighted_value = weighted_value
@@ -434,6 +454,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Nonnegative focusing exponent for ROI classification (fresh run: 0.0; otherwise inherited)",
     )
     parser.add_argument(
+        "--crazing-hard-negative-weight", type=float,
+        help="Positive multiplier on selected background ROIs (fresh run: 1.0; otherwise inherited)",
+    )
+    parser.add_argument(
         "--trainable-backbone-stages", type=int, choices=range(MAX_TRAINABLE_BACKBONE_STAGES + 1),
         help="Final MobileNet stages to train (fresh run: 1; otherwise inherited)",
     )
@@ -454,9 +478,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             resume.crazing_roi_classification_weight if resume else DEFAULT_CRAZING_ROI_CLASSIFICATION_WEIGHT
         )
         defaults["roi_focal_gamma"] = resume.roi_focal_gamma if resume else DEFAULT_ROI_FOCAL_GAMMA
+        defaults["crazing_hard_negative_weight"] = (
+            resume.crazing_hard_negative_weight if resume else DEFAULT_CRAZING_HARD_NEGATIVE_WEIGHT
+        )
         weight_override = args.roi_box_loss_weight is not None
         classification_override = args.crazing_roi_classification_weight is not None
         gamma_override = args.roi_focal_gamma is not None
+        hard_negative_override = args.crazing_hard_negative_weight is not None
         for name, default in defaults.items():
             if options[name] is None:
                 options[name] = default
@@ -476,6 +504,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             TrainingConfig(**options), resume=resume, allow_roi_box_loss_weight_change=weight_override,
             allow_crazing_roi_classification_weight_change=classification_override,
             allow_roi_focal_gamma_change=gamma_override,
+            allow_crazing_hard_negative_weight_change=hard_negative_override,
         )
     except torch.cuda.OutOfMemoryError as error:
         print(f"CUDA out of memory at batch size {args.batch_size}: {error}", file=sys.stderr)

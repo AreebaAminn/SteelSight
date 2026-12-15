@@ -207,6 +207,8 @@ class BaselineTests(TestCase):
         self.assertEqual(checkpoint["metadata"]["configuration"]["roi_box_loss_weight"], 1.0)
         self.assertEqual(checkpoint["metadata"]["configuration"]["crazing_roi_classification_weight"], 1.0)
         self.assertEqual(checkpoint["metadata"]["configuration"]["roi_focal_gamma"], 0.0)
+        self.assertEqual(checkpoint["metadata"]["configuration"]["crazing_hard_negative_weight"], 1.0)
+        self.assertEqual(checkpoint["metadata"]["configuration"]["crazing_hard_negative_fraction"], 0.25)
         self.assertEqual(checkpoint["metadata"]["configuration"]["trainable_backbone_stages"], 2)
         self.assertEqual(checkpoint["metadata"]["trainable_backbone_layers"], 2)
         self.assertEqual(checkpoint["metadata"]["evaluation_split"], "validation")
@@ -260,6 +262,7 @@ class BaselineTests(TestCase):
     def write_resume_source(
         self, *, scheduler_state: bool = False, roi_box_loss_weight: float | None = None,
         crazing_roi_classification_weight: float | None = None, roi_focal_gamma: float | None = None,
+        crazing_hard_negative_weight: float | None = None,
     ) -> Path:
         config = TrainingConfig(self.dataset, self.manifest, self.root / "original", device="cpu", trainable_backbone_stages=2)
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -278,6 +281,11 @@ class BaselineTests(TestCase):
             del settings["roi_focal_gamma"]
         else:
             settings["roi_focal_gamma"] = roi_focal_gamma
+        if crazing_hard_negative_weight is None:
+            del settings["crazing_hard_negative_weight"]
+            del settings["crazing_hard_negative_fraction"]
+        else:
+            settings["crazing_hard_negative_weight"] = crazing_hard_negative_weight
         source_model = TinyDetector()
         source_model.weight.data.fill_(0.4)
         optimizer = torch.optim.SGD(source_model.parameters(), lr=0.001, momentum=0.9)
@@ -310,6 +318,7 @@ class BaselineTests(TestCase):
         def observe(
             model: TinyDetector, optimizer: torch.optim.Optimizer, batch: DetectionBatch, device: torch.device,
             *, roi_box_loss_weight: float, crazing_roi_classification_weight: float, roi_focal_gamma: float,
+            crazing_hard_negative_weight: float,
         ) -> tuple[dict[str, Tensor], Tensor]:
             if not observed:
                 observed.append((model.weight.item(), optimizer.state[model.weight]["momentum_buffer"].item(),
@@ -318,6 +327,7 @@ class BaselineTests(TestCase):
                 model, optimizer, batch, device, roi_box_loss_weight=roi_box_loss_weight,
                 crazing_roi_classification_weight=crazing_roi_classification_weight,
                 roi_focal_gamma=roi_focal_gamma,
+                crazing_hard_negative_weight=crazing_hard_negative_weight,
             )
 
         config = TrainingConfig(self.dataset, self.manifest, self.output, epochs=20, device="cpu",
@@ -332,6 +342,7 @@ class BaselineTests(TestCase):
             self.assertEqual(parent.roi_box_loss_weight, 1.0)
             self.assertEqual(parent.crazing_roi_classification_weight, 1.0)
             self.assertEqual(parent.roi_focal_gamma, 0.0)
+            self.assertEqual(parent.crazing_hard_negative_weight, 1.0)
             history = run_training(config, resume=parent)
 
         factory.assert_called_once_with(pretrained=False)
@@ -484,6 +495,54 @@ class BaselineTests(TestCase):
                     build.assert_not_called()
                 with self.assertRaisesRegex(ValueError, "nonnegative and finite"):
                     read_resume_checkpoint(self.write_resume_source(roi_focal_gamma=gamma))
+
+    def test_hard_negative_override_requires_opt_in_and_records_both_weights(self) -> None:
+        path = self.write_resume_source(roi_box_loss_weight=2.0)
+        original = path.read_bytes()
+        parent = read_resume_checkpoint(path)
+        config = TrainingConfig(
+            self.dataset, self.manifest, self.output, epochs=11, device="cpu", trainable_backbone_stages=2,
+            roi_box_loss_weight=2.0, crazing_hard_negative_weight=2.0,
+        )
+        with (
+            patch("steelsight.detection.train.build_detector", return_value=TinyDetector()) as build,
+            patch("steelsight.detection.train.freeze_mobile_backbone"),
+            patch("steelsight.detection.train.train_batch", return_value=({"loss_classifier": torch.tensor(2.)}, torch.tensor(3.))) as batch,
+            redirect_stdout(StringIO()),
+        ):
+            with self.assertRaisesRegex(ValueError, "crazing_hard_negative_weight"):
+                run_training(config, resume=parent)
+            build.assert_not_called()
+            result, = run_training(config, resume=parent, allow_crazing_hard_negative_weight_change=True)
+        self.assertEqual(batch.call_args.kwargs["crazing_hard_negative_weight"], 2.0)
+        self.assertEqual((result.train_loss, result.train_weighted_loss), (2.0, 3.0))
+        latest = read_resume_checkpoint(self.output / "best.pt")
+        self.assertEqual(latest.crazing_hard_negative_weight, 2.0)
+        self.assertEqual(latest.metadata["configuration"]["crazing_hard_negative_fraction"], 0.25)
+        self.assertEqual(latest.metadata["resume"]["previous_crazing_hard_negative_weight"], 1.0)
+        self.assertTrue(latest.metadata["resume"]["crazing_hard_negative_weight_overridden"])
+        self.assertIn("Explicit crazing hard-negative weight override: 1 -> 2", (self.output / "train.log").read_text())
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_cli_inherits_hard_negative_weight_and_accepts_an_explicit_reset(self) -> None:
+        for recorded, flags, expected in ((None, [], 1.0), (2.0, [], 2.0), (2.0, ["--crazing-hard-negative-weight", "1.0"], 1.0)):
+            with self.subTest(recorded=recorded, flags=flags):
+                path = self.write_resume_source(crazing_hard_negative_weight=recorded)
+                with patch("steelsight.detection.train.run_training") as run:
+                    self.assertEqual(main(["--resume", str(path), "--epochs", "11", "--dry-run", *flags]), 0)
+                self.assertEqual(run.call_args.args[0].crazing_hard_negative_weight, expected)
+                self.assertEqual(run.call_args.kwargs["allow_crazing_hard_negative_weight_change"], bool(flags))
+
+    def test_invalid_hard_negative_weight_fails_before_model_build_and_on_checkpoint_load(self) -> None:
+        for weight in (-1.0, 0.0, float("nan"), float("inf"), True):
+            with self.subTest(weight=weight):
+                config = TrainingConfig(self.dataset, self.manifest, self.output, crazing_hard_negative_weight=weight)
+                with patch("steelsight.detection.train.build_detector") as build:
+                    with self.assertRaisesRegex(ValueError, "hard-negative weight must be positive and finite"):
+                        run_training(config)
+                    build.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "hard-negative weight must be positive and finite"):
+                    read_resume_checkpoint(self.write_resume_source(crazing_hard_negative_weight=weight))
 
     def test_cli_inherits_saved_resolution_and_accepts_an_explicit_override(self) -> None:
         path = self.write_resume_source()

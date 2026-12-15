@@ -448,6 +448,43 @@ if ($LASTEXITCODE -ne 0) { throw 'Gamma-2 candidate training failed' }
 
 After training, use the same validation commands and settings as Milestone 14 with `gamma-0` and `gamma-2` in place of the two weight directories. Compare overall and class AP at IoU `0.50`, `0.75`, and `0.50:0.95`. At confidence `0.30` and IoU `0.50`, compare absolute crazing false positives, precision, F1, and non-wide recall. The saved Milestone 14 control offers a historical cross-entropy reference. The proposed paired run records both arms on the same code revision. CUDA ROI Align backward can still introduce run-to-run differences.
 
+## Milestone 16 · Crazing hard-negative weighting
+
+[Milestone 15](docs/research/milestone-15-results.md) increased crazing recall but also increased false positives at confidence `0.30` and IoU `0.50`. This experiment tests whether giving more weight to background proposals that the model scores highly for crazing improves that trade-off.
+
+`--crazing-hard-negative-weight` defaults to `1.0`, which skips mining. At `2.0`, each training image ranks its sampled background ROIs by detached softmax probability for crazing and doubles the loss terms for the first `ceil(0.25 × background count)` ROIs. Ties use the original sampled ROI order. An image with no sampled background contributes zero selected ROIs. The denominator is the total number of sampled ROIs across the batch. The TorchVision sampler and labels stay unchanged, and positive ROIs still follow the existing cross-entropy, focal, and crazing weight settings. Both arms here use ordinary cross-entropy with a crazing weight of `1.0`.
+
+Checkpoints record the weight and fixed fraction in `configuration`. A resume inherits the saved weight, with `1.0` for legacy checkpoints. Explicit changes appear in `train.log` and checkpoint metadata. History records raw detector loss separately from the optimization objective. The bounded verification records per-batch sampled and selected counts, raw losses, and gradient norms in `diagnostics.json` in the `smoke-weight-1` and `smoke-weight-2` artifact directories.
+
+After review, run the paired continuations from the project root. Each arm trains epochs 29–33 from the same epoch-28 checkpoint and selects its best checkpoint by validation mAP@0.50:0.95. To repeat a bounded training check, add `--dry-run` and choose fresh output directories. This limits each arm to two training batches and two validation images at epoch 29.
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$parent = 'artifacts/experiments/neudet-roi-box-loss-weight/weight-2/best.pt'
+$run = 'artifacts/experiments/neudet-crazing-hard-negative'
+$shared = @('--resume', $parent, '--epochs', '33', '--input-resolution', '640',
+    '--trainable-backbone-stages', '2', '--batch-size', '1', '--seed', '42',
+    '--learning-rate', '0.00015', '--roi-box-loss-weight', '2.0',
+    '--crazing-roi-classification-weight', '1.0', '--roi-focal-gamma', '0.0',
+    '--lr-scheduler', 'none', '--early-stopping-patience', '0', '--device', 'cuda')
+& $python -m steelsight.detection.train @shared --crazing-hard-negative-weight 1.0 --output-dir "$run/weight-1"
+if ($LASTEXITCODE -ne 0) { throw 'Hard-negative control training failed' }
+& $python -m steelsight.detection.train @shared --crazing-hard-negative-weight 2.0 --output-dir "$run/weight-2"
+if ($LASTEXITCODE -ne 0) { throw 'Hard-negative candidate training failed' }
+```
+
+Use the fixed 270-image validation split and native NMS and score filtering for both arms. Compare overall and per-class AP@0.50, AP@0.75, and AP@0.50:0.95. At confidence `0.30`, compare crazing TP, FP, FN, precision, recall, F1, and wide and non-wide recall at IoU `0.50` and `0.75`. Review `sweep.csv` for changes in background errors, class confusion, localization, and duplicates at that same operating point. This distinguishes fewer false positives from a general score reduction that also costs recall.
+
+```powershell
+& $python -m steelsight.detection.evaluate --compare-to "$run/weight-1/best.pt" `
+    --checkpoint "$run/weight-2/best.pt" --output-dir "$run/comparison"
+foreach ($arm in 'weight-1', 'weight-2') {
+    & $python -m steelsight.detection.crazing_postprocess --checkpoint "$run/$arm/best.pt" `
+        --crazing-nms 0.50 --confidences 0.30 --output-dir "$run/$arm/operating-points"
+    & $python -m steelsight.detection.sweep --checkpoint "$run/$arm/best.pt" --output-dir "$run/$arm/error-sweep"
+}
+```
+
 ## Repository layout
 
 | Path | Purpose |
