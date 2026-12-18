@@ -66,7 +66,10 @@ def classify_false_positive(
 class ThresholdSweep:
     """Aggregate score-prefix matches over images without rerunning inference per cutoff."""
 
-    def __init__(self) -> None:
+    def __init__(self, confidences: Sequence[float] = CONFIDENCES) -> None:
+        if not confidences or any(not CONFIDENCES[0] <= value <= 1.0 for value in confidences):
+            raise ValueError("Confidence cutoffs must be nonempty and within the native analysis range [0.05, 1]")
+        self.confidences = tuple(dict.fromkeys(confidences))
         self.images = 0
         self.support: Counter[int] = Counter()
         self._counts: dict[tuple[float, float, int], Counter[str]] = defaultdict(Counter)
@@ -87,7 +90,7 @@ class ThresholdSweep:
         if not set(labels + target_labels) <= ID_TO_CLASS.keys():
             raise ValueError("Threshold analysis expects NEU-DET foreground class IDs")
         overlaps = box_iou(boxes[order], target["boxes"]).tolist()
-        cutoffs = scores.new_tensor(CONFIDENCES)
+        cutoffs = scores.new_tensor(self.confidences)
         prefix_sizes = (scores[:, None] >= cutoffs).sum(dim=0).tolist()
         self.images += 1
         self.support.update(target_labels)
@@ -100,7 +103,7 @@ class ThresholdSweep:
                 for index, (row, label) in enumerate(zip(overlaps, labels, strict=True))
                 if index not in matches
             }
-            for confidence, prefix in zip(CONFIDENCES, prefix_sizes, strict=True):
+            for confidence, prefix in zip(self.confidences, prefix_sizes, strict=True):
                 for label, count in matched_at_floor.items():
                     self._counts[confidence, iou, label]["matched_at_floor"] += count
                 for index, label in enumerate(labels[:prefix]):
@@ -120,7 +123,7 @@ class ThresholdSweep:
         """Return all confidence/IoU points for each class and their micro totals."""
         results = []
         scopes = [("overall", tuple(ID_TO_CLASS)), *((name, (label,)) for label, name in ID_TO_CLASS.items())]
-        for confidence in CONFIDENCES:
+        for confidence in self.confidences:
             for iou in IOUS:
                 for class_name, labels in scopes:
                     counts: Counter[str] = Counter()

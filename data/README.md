@@ -22,6 +22,8 @@ The YOLO26n diagnostic found one exact repeated `patches` label in the training 
 
 The cosine-40 recipe uses the same checksummed manifest and label export. Its training augmentations operate in memory on decoded images and box coordinates. Common COCO comparisons use the original validation JPEGs and XML-derived boxes for both YOLO runs and the Faster R-CNN references.
 
+The independent final-evaluation loader is separate from the training and validation loader. It requires explicit final-test authorization, selects only `splits.test` and shares the existing RGB and Pascal VOC conversion. The dedicated evaluator checks the frozen manifest and checkpoint hashes before creating this loader. Final reports and any test-image overlays belong in Git-ignored `artifacts/` storage. See the [held-out evaluation protocol](../docs/research/milestone-19-evaluation-protocol.md).
+
 Record each dataset’s source, upstream release or checksum, license, annotation schema, class mapping, and grouping identifiers where available. Reference images and annotations by stable IDs or relative paths. Record the source version, code revision, and configuration used to produce each derived version. Keep split membership with the versioned data and reference it from experiment records.
 
 Git tracks this guide. Dataset files, derived data, and local manifests stay in dataset storage. Use `artifacts/` or configured external storage for run outputs such as checkpoints, predictions, and reports.

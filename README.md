@@ -502,7 +502,11 @@ On this validation split, both targets matched exactly. At 58% recall the candid
 
 ## Milestone 18 · Release-candidate selection
 
-The proposed release candidate is the Milestone 14 Faster R-CNN control at epoch 33, with verified validation AP50 `0.711570`, AP75 `0.328419`, and mAP50:95 `0.364383`. Its frozen configuration records the checkpoint and manifest SHA-256, class mapping, 640-pixel resize, native postprocessing and software provenance. Human review uses confidence `0.30` after native filtering. COCO AP uses the complete native output. The selected model and configuration await review before the held-out evaluation. See the [model card](docs/model-card.md), [release specification](docs/release-candidate.json), and [selection and failure analysis](docs/research/milestone-18-results.md).
+The selected release candidate is the Milestone 14 Faster R-CNN control at epoch 33, with verified validation AP50 `0.711570`, AP75 `0.328419`, and mAP50:95 `0.364383`. Its frozen configuration records the checkpoint and manifest SHA-256, class mapping, 640-pixel resize, native postprocessing and software provenance. Human review uses confidence `0.30` after native filtering. COCO AP uses the complete native output. See the [model card](docs/model-card.md), [release specification](docs/release-candidate.json), and [selection and failure analysis](docs/research/milestone-18-results.md).
+
+## Milestone 19 · Independent evaluation preparation
+
+The release configuration is frozen for test evaluation, pending explicit authorization. The dedicated `steelsight.detection.final_evaluation` CLI requires `--run-final-test`, verifies the selection and artifact hashes, and writes a fresh report in local Git-ignored `artifacts/`. See the [held-out evaluation protocol](docs/research/milestone-19-evaluation-protocol.md) for the authorized invocation, metrics and resource-measurement methodology. The held-out results remain pending.
 
 ## Repository layout
 

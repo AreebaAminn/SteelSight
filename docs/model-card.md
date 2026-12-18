@@ -2,7 +2,7 @@
 
 **Candidate:** Faster R-CNN MobileNetV3-Large FPN, 640 px, Milestone 14 control (epoch 33)
 
-**Status:** Proposed for review, December 18, 2026
+**Status:** Frozen for independent test evaluation, pending explicit authorization
 
 **Configuration:** [Machine-readable release specification](release-candidate.json)
 
@@ -68,4 +68,4 @@ The local failure gallery at `artifacts/evaluations/milestone-18-release-candida
 - No exact selected-checkpoint inference latency or inference memory measurement has been recorded. The serialized file is 76.15 MB including training state. Earlier same-family 640-pixel checkpoints have recorded latency, with timing scope and run conditions documented in the research report.
 - Human review, domain-specific acceptance criteria, performance testing on representative production data, and confirmation of dataset and model redistribution rights are necessary for industrial release.
 
-The release candidate is frozen for evaluation using the specification's checksum, class map, input transform, native detector settings and application operating point. Deployment qualification follows the independent test evaluation and operational review.
+The release candidate is frozen for evaluation using the specification's checksum, class map, input transform, native detector settings and application operating point. The [Milestone 19 evaluation protocol](research/milestone-19-evaluation-protocol.md) defines the authorization and reporting procedure. Deployment qualification follows the independent test evaluation and operational review.

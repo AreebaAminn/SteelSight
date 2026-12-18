@@ -18,9 +18,10 @@ NUM_CLASSES = len(CLASS_TO_ID) + 1
 DetectionTarget = dict[str, Tensor]
 DetectionSample = tuple[Tensor, DetectionTarget]
 TrainingSplit = Literal["train", "validation"]
+DetectionSplit = Literal["train", "validation", "test"]
 
 
-def _split_filenames(manifest_path: Path, split: TrainingSplit) -> tuple[str, ...]:
+def _split_filenames(manifest_path: Path, split: DetectionSplit) -> tuple[str, ...]:
     with manifest_path.open(encoding="utf-8") as manifest_file:
         manifest = json.load(manifest_file)
     splits = manifest.get("splits") if isinstance(manifest, dict) else None
@@ -58,6 +59,35 @@ def _split_filenames(manifest_path: Path, split: TrainingSplit) -> tuple[str, ..
     return tuple(selected_files)
 
 
+def _read_detection_sample(dataset_dir: Path, filename: str) -> DetectionSample:
+    """Decode RGB float32 CHW pixels and original-image XYXY targets."""
+    image_path = dataset_dir / "IMAGES" / filename
+    xml_path = dataset_dir / "ANNOTATIONS" / f"{image_path.stem}.xml"
+    try:
+        with Image.open(image_path) as image, image.convert("RGB") as rgb:
+            pixels = pil_to_tensor(rgb).to(dtype=torch.float32).div_(255)
+            size = rgb.size
+    except (OSError, Image.DecompressionBombError) as error:
+        raise ValueError(f"{image_path}: cannot decode image: {error}") from error
+
+    record = read_voc_annotation(image_path, xml_path, size)
+    boxes: list[tuple[int, int, int, int]] = []
+    labels: list[int] = []
+    for defect in record.objects:
+        if defect.label not in CLASS_TO_ID:
+            raise ValueError(f"{xml_path}: unknown NEU-DET class {defect.label!r}")
+        xmin, ymin, xmax, ymax = defect.box
+        # Subtract one from the starting pixel. The inclusive VOC maxima
+        # already equal the right and bottom edges in zero-based space.
+        boxes.append((xmin - 1, ymin - 1, xmax, ymax))
+        labels.append(CLASS_TO_ID[defect.label])
+
+    return pixels, {
+        "boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
+        "labels": torch.tensor(labels, dtype=torch.int64),
+    }
+
+
 class NEUDETDetectionDataset(Dataset[DetectionSample]):
     """Decode paired JPEG/XML records from the training or validation list on demand."""
 
@@ -73,31 +103,7 @@ class NEUDETDetectionDataset(Dataset[DetectionSample]):
 
     def __getitem__(self, index: int) -> DetectionSample:
         """Return an RGB float32 CHW image and TorchVision boxes and labels."""
-        image_path = self.dataset_dir / "IMAGES" / self.filenames[index]
-        xml_path = self.dataset_dir / "ANNOTATIONS" / f"{image_path.stem}.xml"
-        try:
-            with Image.open(image_path) as image, image.convert("RGB") as rgb:
-                pixels = pil_to_tensor(rgb).to(dtype=torch.float32).div_(255)
-                size = rgb.size
-        except (OSError, Image.DecompressionBombError) as error:
-            raise ValueError(f"{image_path}: cannot decode image: {error}") from error
-
-        record = read_voc_annotation(image_path, xml_path, size)
-        boxes: list[tuple[int, int, int, int]] = []
-        labels: list[int] = []
-        for defect in record.objects:
-            if defect.label not in CLASS_TO_ID:
-                raise ValueError(f"{xml_path}: unknown NEU-DET class {defect.label!r}")
-            xmin, ymin, xmax, ymax = defect.box
-            # Subtract one from the starting pixel. The inclusive VOC maxima
-            # already equal the right and bottom edges in zero-based space.
-            boxes.append((xmin - 1, ymin - 1, xmax, ymax))
-            labels.append(CLASS_TO_ID[defect.label])
-
-        return pixels, {
-            "boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
-            "labels": torch.tensor(labels, dtype=torch.int64),
-        }
+        return _read_detection_sample(self.dataset_dir, self.filenames[index])
 
 
 class NEUDETTrainingDataset(NEUDETDetectionDataset):

@@ -2,7 +2,12 @@
   "schema_version": 1,
   "selection_milestone": 18,
   "selection_date": "2026-12-18",
-  "status": "proposed_for_review",
+  "status": "frozen_for_test",
+  "freeze": {
+    "selection_git_revision": "ecd656bc80ac5e5f1420b983b8f36af50ba095c9",
+    "configuration_freeze_git_revision": null,
+    "revision_resolution": "The final evaluator resolves the committed freeze revision from the last commit affecting this specification when its JSON matches the current file."
+  },
   "architecture": "fasterrcnn_mobilenet_v3_large_320_fpn",
   "checkpoint": {
     "path": "artifacts/experiments/neudet-crazing-roi-classification-weight/weight-1/best.pt",
