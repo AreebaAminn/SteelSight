@@ -500,6 +500,10 @@ $run = 'artifacts/experiments/neudet-crazing-hard-negative'
 
 On this validation split, both targets matched exactly. At 58% recall the candidate had 147 false positives versus the control's 151, compared with 73 versus 151 at the fixed cutoff. At 37% matched recall it had 64 versus 71. The candidate's cutoff had to be lower at both targets, and its IoU `0.75` recall was lower at both matched operating points. The large fixed-cutoff reduction was therefore mostly associated with lower scores and fewer retained detections. The modest precision gains at the two IoU `0.50` targets did not carry over to tighter matches.
 
+## Milestone 18 · Release-candidate selection
+
+The proposed release candidate is the Milestone 14 Faster R-CNN control at epoch 33, with verified validation AP50 `0.711570`, AP75 `0.328419`, and mAP50:95 `0.364383`. Its frozen configuration records the checkpoint and manifest SHA-256, class mapping, 640-pixel resize, native postprocessing and software provenance. Human review uses confidence `0.30` after native filtering. COCO AP uses the complete native output. The selected model and configuration await review before the held-out evaluation. See the [model card](docs/model-card.md), [release specification](docs/release-candidate.json), and [selection and failure analysis](docs/research/milestone-18-results.md).
+
 ## Repository layout
 
 | Path | Purpose |

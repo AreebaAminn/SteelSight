@@ -1,9 +1,9 @@
 
 # SteelSight — Milestone 16 Research Results
 
-**Experiment:** Targeted Crazing Hard-Negative Learning  
-**Date:** December 16, 2026  
-**Status:** Completed — Candidate not selected  
+**Experiment:** Targeted Crazing Hard-Negative Learning
+**Date:** December 16, 2026
+**Status:** Completed — Candidate not selected
 **Dataset:** NEU-DET, 270 validation images
 
 ## Research Objective
