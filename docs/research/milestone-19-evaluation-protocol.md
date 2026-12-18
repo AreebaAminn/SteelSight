@@ -2,7 +2,7 @@
 
 ## Status
 
-The final evaluation pipeline is prepared for review. The release specification has status `frozen_for_test` and held-out status `pending_authorization`. Preparation verifies the selected checkpoint and manifest hashes, package versions, and restored detector configuration on CPU without a dataset or a forward pass. Synthetic CPU tests exercise the evaluation and serialization. Independent held-out results are pending.
+This document records the protocol fixed before independent evaluation. The release specification has status `frozen_for_test` and preserves its pre-evaluation held-out status `pending_authorization`. Preparation verified the selected checkpoint and manifest hashes, package versions, and restored detector configuration on CPU without a dataset or a forward pass. Synthetic CPU tests exercised the evaluation and serialization. The authorized held-out evaluation subsequently completed, with its outcome recorded separately in the [independent test results](milestone-19-results.md).
 
 ## Why the held-out split was reserved
 
@@ -12,7 +12,7 @@ The existing training and validation dataset continues to accept only `train` an
 
 ## Frozen selection and configuration
 
-The [release-candidate specification](../release-candidate.json) is the source of the frozen settings. The original model-selection commit is `ecd656bc80ac5e5f1420b983b8f36af50ba095c9`. A canonical fingerprint of that committed specification protects its original content, permitting the authorized status and freeze-provenance additions. The configuration freeze revision is currently pending commit. At evaluation time the CLI resolves the most recent commit affecting the specification if its JSON equals the current file, recording that commit, evaluation HEAD, working-tree status, and the exact specification SHA-256. A null freeze revision indicates that an identical committed specification could not be identified.
+The [release-candidate specification](../release-candidate.json) is the source of the frozen settings. The original model-selection commit is `ecd656bc80ac5e5f1420b983b8f36af50ba095c9`. A canonical fingerprint of that committed specification protects its original content, permitting the authorized status and freeze-provenance additions. At preparation, the configuration freeze revision was pending commit. The completed run records `d9b286a58eacbe59ba081e6c187741e71ef611ea` as both the configuration freeze revision and evaluation revision. At evaluation time the CLI resolves the most recent commit affecting the specification if its JSON equals the current file, recording that commit, evaluation HEAD, working-tree status, and the exact specification SHA-256. A null freeze revision indicates that an identical committed specification could not be identified.
 
 | Setting | Frozen value |
 | --- | --- |
@@ -36,7 +36,7 @@ The verified validation reference remains AP50 0.711570, AP75 0.328419, and mAP5
 
 ## Authorized evaluation procedure
 
-After review and explicit authorization, run the following from the project root in PowerShell with the pinned CUDA environment. Commit the reviewed freeze first so the report can resolve its Git revision. The timestamp selects a fresh local output directory. The authorization flag will initiate evaluation of the actual held-out images.
+Before evaluation, the protocol specified the following authorized invocation from the project root in PowerShell with the pinned CUDA environment. The committed freeze allows the report to resolve its Git revision, the timestamp selects a fresh local output directory, and the authorization flag initiates evaluation of the actual held-out images. This command is retained as the historical protocol for the completed run.
 
 ```powershell
 $out = 'artifacts/evaluations/milestone-19-final-test-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff')
@@ -66,4 +66,4 @@ The evaluator produces fixed test measurements. It does not search for optimal t
 
 ## Preparation verification
 
-During this milestone, the committed selection fingerprint, checkpoint and manifest hashes, pinned software, and restored FP32 transform, predictor, RPN and ROI postprocessing were verified without instantiating a real dataset. All 136 unit tests passed, including 11 new tests on synthetic fixtures or mocked objects. The CLI help and missing-authorization rejection were checked without real held-out access. The actual test evaluation, latency/memory observations and gallery remain pending authorization. The local raw dataset's per-image integrity and redistribution rights remain unresolved, and a single seeded checkpoint with warning-mode CUDA determinism has limited reproducibility across environments.
+During preparation, the committed selection fingerprint, checkpoint and manifest hashes, pinned software, and restored FP32 transform, predictor, RPN and ROI postprocessing were verified without instantiating a real dataset. All 136 unit tests passed, including 11 new tests on synthetic fixtures or mocked objects. The CLI help and missing-authorization rejection were checked without real held-out access. The subsequently completed evaluation's latency, memory observations and results are documented in the [independent test results](milestone-19-results.md). The local raw dataset's per-image integrity and redistribution rights remain unresolved, and a single seeded checkpoint with warning-mode CUDA determinism has limited reproducibility across environments.

@@ -2,7 +2,7 @@
 
 **Candidate:** Faster R-CNN MobileNetV3-Large FPN, 640 px, Milestone 14 control (epoch 33)
 
-**Status:** Frozen for independent test evaluation, pending explicit authorization
+**Status:** Frozen release candidate independently evaluated on the held-out test split
 
 **Configuration:** [Machine-readable release specification](release-candidate.json)
 
@@ -50,7 +50,38 @@ Results were reproduced on the 270 seed-42 validation images with the shared COC
 
 At the proposed user-facing confidence of 0.30 and IoU 0.50, overall precision is 56.49%, recall 77.14% and F1 0.6522. Crazing precision is 27.14%, recall 57%, and F1 0.3677 (57 TP, 153 FP and 43 FN). Evaluation AP uses the detector's complete native outputs. Human review applies the inclusive 0.30 confidence threshold after the detector's native 0.05 score filter, 0.50 NMS IoU and 100-detection cap.
 
-These results characterize validation performance. The validation split informed checkpoint and threshold selection. Future held-out results will be measured separately on the 270 reserved images with the frozen configuration. Independent test results are pending. [Milestone 18 research report](research/milestone-18-results.md)
+These results characterize validation performance. The validation split informed checkpoint and threshold selection. The completed independent evaluation uses the 270 reserved images with the frozen configuration. [Milestone 18 research report](research/milestone-18-results.md)
+
+## Independent held-out test results
+
+Milestone 19 completed evaluation of the same epoch-33 checkpoint on 270 held-out images with 633 annotated objects. COCO AP uses native detector outputs under the frozen settings. The completed run's specification SHA-256 matches the original frozen release record.
+
+| Class | Objects | AP50 | AP75 | AP50:95 |
+| --- | ---: | ---: | ---: | ---: |
+| Overall | 633 | **0.733572** | **0.335210** | **0.371378** |
+| crazing | 112 | 0.362888 | 0.039510 | 0.114912 |
+| inclusion | 158 | 0.689805 | 0.293985 | 0.345596 |
+| patches | 122 | 0.867566 | 0.579600 | 0.508170 |
+| pitted_surface | 66 | 0.896898 | 0.453213 | 0.519860 |
+| rolled-in_scale | 86 | 0.664912 | 0.172051 | 0.251915 |
+| scratches | 89 | 0.919363 | 0.472901 | 0.487813 |
+
+At the frozen confidence threshold of 0.30, the independent test operating-point results are as follows.
+
+| Scope / IoU | TP | FP | FN | Precision | Recall | F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Overall, 0.50 | 495 | 406 | 138 | 0.5494 | 0.7820 | 0.6454 |
+| Overall, 0.75 | 276 | 625 | 357 | 0.3063 | 0.4360 | 0.3598 |
+| Crazing, 0.50 | 68 | 161 | 44 | 0.2969 | 0.6071 | 0.3988 |
+| Crazing, 0.75 | 15 | 214 | 97 | 0.0655 | 0.1339 | 0.0880 |
+
+At IoU 0.50, wide crazing recall is 53/74 (71.6%) and non-wide recall is 15/38 (39.5%). At IoU 0.75, the groups match 14/74 (18.9%) and 1/38 (2.6%), respectively. Overlap-based matching assigns 135 of 161 crazing false positives to localization at IoU 0.50. The independent test confirms persistent difficulty with tight crazing localization and non-wide defects.
+
+Overall strict AP increased from validation 0.364383 to test 0.371378, with differences across individual classes and class supports. The test result is an independent estimate on the local NEU-DET holdout for the frozen model. Generalization beyond the dataset's imaging domain and statistical uncertainty across seeds remain unmeasured.
+
+The completed test run recorded mean latency of 45.418 ms/image, median 40.506 ms/image, and p95 70.602 ms/image on the RTX 3050 Ti Laptop GPU. Peak PyTorch GPU memory was 195.951 MiB allocated and 240.000 MiB reserved. Timing covers decoded CPU RGB tensor to CPU detections at batch size one, after five synthetic warmups. Image and annotation I/O, metrics and gallery rendering are excluded. Full application latency remains unmeasured.
+
+See the [independent test report](research/milestone-19-results.md) for all reported metrics, error categories, resource observations and provenance. The recorded specification remains the original pre-evaluation snapshot. Run completion is recorded separately in the local artifact `artifacts/evaluations/milestone-19-final-test-20261218-210956473/run-status.json`.
 
 ## Important failure modes
 
@@ -65,7 +96,7 @@ The local failure gallery at `artifacts/evaluations/milestone-18-release-candida
 
 - A single seed and small, fixed dataset support the reported results. Repeated validation selection can overstate generalization. CUDA ROI Align backward can vary despite restored RNG states.
 - The dataset consists of defect images from a limited imaging domain. Performance on defect-free steel, new production lines, different cameras and lighting, and larger real-world surfaces remains unknown. The model's outputs are boxes, with no validated physical defect dimensions or severity labels.
-- No exact selected-checkpoint inference latency or inference memory measurement has been recorded. The serialized file is 76.15 MB including training state. Earlier same-family 640-pixel checkpoints have recorded latency, with timing scope and run conditions documented in the research report.
+- Selected-checkpoint inference latency and GPU memory have been measured in the specified test environment and timing scope. The serialized file is 76.15 MB including training state. Earlier same-family 640-pixel checkpoints have recorded latency under other run conditions documented in the validation research report. Full application performance, total system memory and hardware generalization remain unmeasured.
 - Human review, domain-specific acceptance criteria, performance testing on representative production data, and confirmation of dataset and model redistribution rights are necessary for industrial release.
 
-The release candidate is frozen for evaluation using the specification's checksum, class map, input transform, native detector settings and application operating point. The [Milestone 19 evaluation protocol](research/milestone-19-evaluation-protocol.md) defines the authorization and reporting procedure. Deployment qualification follows the independent test evaluation and operational review.
+The release candidate remains frozen using the specification's checksum, class map, input transform, native detector settings and application operating point. The [Milestone 19 evaluation protocol](research/milestone-19-evaluation-protocol.md) defines the authorization and reporting procedure. Deployment qualification remains subject to operational review and representative production evaluation.
