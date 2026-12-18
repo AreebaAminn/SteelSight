@@ -485,6 +485,21 @@ foreach ($arm in 'weight-1', 'weight-2') {
 }
 ```
 
+## Milestone 17 · Matched-recall crazing analysis
+
+Compare the two trained Milestone 16 checkpoints on the 270 seed-42 validation images. Each checkpoint runs inference once with its native NMS, score floor, and detection cap. The analysis matches crazing boxes in descending score order once per image and IoU, then caches the scored match outcomes. It evaluates every distinct native score with an inclusive cutoff. Equal scores enter at the same cutoff and retain detector order within an image for matching.
+
+```powershell
+$run = 'artifacts/experiments/neudet-crazing-hard-negative'
+& .\.venv\Scripts\python.exe -m steelsight.detection.matched_recall `
+    --control "$run/weight-1/best.pt" --candidate "$run/weight-2/best.pt" `
+    --output-dir 'artifacts/evaluations/neudet-crazing-matched-recall-rerun'
+```
+
+`threshold-curves.csv` reports TP, FP, FN, precision, recall, F1, and shape-specific recall at IoU `0.50` and `0.75`. `matched-recall.csv` gives the highest cutoff per model reaching each target set by the two models' recall at confidence `0.30` and IoU `0.50`. An unreachable target reports the best attainable recall and its shortfall. IoU `0.75` results reuse the selected cutoffs. `summary.json` records provenance and fixed-threshold counts. `precision-recall.png` shows the curves and marks confidence `0.30`. Reruns require a fresh output directory.
+
+On this validation split, both targets matched exactly. At 58% recall the candidate had 147 false positives versus the control's 151, compared with 73 versus 151 at the fixed cutoff. At 37% matched recall it had 64 versus 71. The candidate's cutoff had to be lower at both targets, and its IoU `0.75` recall was lower at both matched operating points. The large fixed-cutoff reduction was therefore mostly associated with lower scores and fewer retained detections. The modest precision gains at the two IoU `0.50` targets did not carry over to tighter matches.
+
 ## Repository layout
 
 | Path | Purpose |
