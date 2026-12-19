@@ -1,0 +1,1 @@
+"""Local SteelSight inspection application."""

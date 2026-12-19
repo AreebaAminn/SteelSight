@@ -9,6 +9,8 @@ venv/
 *.egg-info/
 build/
 dist/
+node_modules/
+frontend/coverage/
 
 # Testing and development caches
 .pytest_cache/

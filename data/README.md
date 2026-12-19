@@ -27,3 +27,5 @@ The independent final-evaluation loader is separate from the training and valida
 Record each dataset’s source, upstream release or checksum, license, annotation schema, class mapping, and grouping identifiers where available. Reference images and annotations by stable IDs or relative paths. Record the source version, code revision, and configuration used to produce each derived version. Keep split membership with the versioned data and reference it from experiment records.
 
 Git tracks this guide. Dataset files, derived data, and local manifests stay in dataset storage. Use `artifacts/` or configured external storage for run outputs such as checkpoints, predictions, and reports.
+
+The web inspection application checks the frozen manifest and checkpoint hashes for provenance. It does not open dataset images or annotations. User-provided JPEG and PNG images are decoded and inspected in memory, with optional downloads generated in the user's browser. Uploads are never added to the NEU-DET dataset or its manifests.

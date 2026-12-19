@@ -509,11 +509,75 @@ The frozen Milestone 14 control completed independent evaluation on 270 held-out
 
 The [independent test report](docs/research/milestone-19-results.md) records the verified metrics, resource measurements, error analysis and provenance. The [evaluation protocol](docs/research/milestone-19-evaluation-protocol.md) documents the frozen methodology. The model and pre-evaluation specification remain fixed, with completion recorded by the saved run status. Local generated reports reside at `artifacts/evaluations/milestone-19-final-test-20261218-210956473/`.
 
+## Milestone 20 · Local inspection application
+
+SteelSight includes a React/TypeScript interface built with Vite and Tailwind CSS, backed by a FastAPI inspection service. The browser sends a single image to the API, which validates and decodes it in memory, restores the frozen detector at process startup, and returns class labels, confidence scores, original displayed-image XYXY coordinates, per-class counts and request inference time. The interface supports an interactive overlay, original-resolution annotated PNG and structured JSON downloads, and a research page with the independent NEU-DET test results and known limitations.
+
+The service verifies [the release specification](docs/release-candidate.json), the selected checkpoint and the original manifest hashes, and the restored detector's preprocessing and postprocessing. The local checkpoint is `artifacts/experiments/neudet-crazing-roi-classification-weight/weight-1/best.pt` (epoch 33). It is required alongside `data/processed/NEU-DET/splits/seed-42.json` for provenance verification. No dataset images or annotations are loaded by the application. The detector resizes to its frozen 640-pixel configuration, keeps the native score floor (>0.05), NMS IoU 0.50 and 100-detection cap, then applies the application cutoff (≥0.30) to the native predictions. Independent AP metrics retain their original all-native-predictions definition.
+
+### Local setup and startup (PowerShell)
+
+Use the existing Python 3.11 detection environment with PyTorch 2.11.0+cu128, TorchVision 0.26.0+cu128, Pillow and the previously installed training/evaluation extras. The web extras add FastAPI, Pydantic and Uvicorn, with HTTPX for testing. Use Node.js 24 (verified with 24.15.0) and npm; `frontend/package-lock.json` pins the frontend dependency tree.
+
+From the repository root, install the web extras without replacing the existing CUDA environment:
+
+```powershell
+Set-Location D:\Projects\SteelSight
+& .\.venv\Scripts\python.exe -m pip install -e '.[web,web-test]'
+Set-Location frontend
+npm.cmd ci
+```
+
+Start the backend in one PowerShell window:
+
+```powershell
+Set-Location D:\Projects\SteelSight
+& .\.venv\Scripts\python.exe -m uvicorn steelsight.web.app:app --host 127.0.0.1 --port 8000
+```
+
+Start the frontend in a second window:
+
+```powershell
+Set-Location D:\Projects\SteelSight\frontend
+npm.cmd run dev
+```
+
+Open http://127.0.0.1:5173. Vite proxies requests under `/api` to the backend. The model is loaded once in each backend process. By default the server uses CUDA when available and CPU otherwise. Set `$env:STEELSIGHT_DEVICE = 'cpu'` before starting Uvicorn to force CPU operation, or use `'cuda'` to require CUDA. CPU operation is supported but has no independent performance benchmark. Run from the project root or set `STEELSIGHT_ROOT` to the local repository directory.
+
+### API and input contract
+
+| Method and route | Response |
+| --- | --- |
+| `GET /api/health` | Model readiness, active device and safe initialization message if unavailable. |
+| `GET /api/model` | Verified model identity, class mapping, frozen settings, recorded independent test metrics, upload limits and limitations. |
+| `POST /api/predict` | Raw JPEG or PNG request body. Returns the displayed image dimensions, model identity, confidence cutoff, scored detections, counts, inference milliseconds and a base64 PNG preview. |
+
+The maximum request body is 10 MiB. Decoded images must be single-frame JPEG or PNG, at most 4096 pixels per side and 8 million pixels in total. The service validates actual image bytes, applies EXIF orientation, converts to RGB and supplies float32 CHW tensors in [0, 1]. TorchVision performs normalization and resizing. The response preview contains the original orientation-corrected pixels without source metadata, so overlays and PNG exports use the same coordinates. A JSON download excludes the embedded preview and retains the original floating-point scores and coordinates. Inference time includes transfer to the model device, the detector forward pass and transfer of results back to CPU, with CUDA synchronization when applicable. It excludes decoding, encoding, waiting for the inference lock and network latency.
+
+### Verification
+
+```powershell
+Set-Location D:\Projects\SteelSight
+& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+Set-Location frontend
+npm.cmd test
+npm.cmd run typecheck
+npm.cmd run build
+```
+
+Web tests generate synthetic images and mock detector outputs. The optional real-model smoke test is a single inspection of a generated image without dataset access. See the [model card](docs/model-card.md) and [independent evaluation report](docs/research/milestone-19-results.md) for benchmark context. Scores are uncalibrated and crazing localization remains weak. A result with no retained detections is not evidence that the steel is defect-free. Human review is required.
+
+To include the YOLO-specific research tests, run the Python test command with the previously configured `.venv-yolo\Scripts\python.exe` environment and the web-test extras available.
+
+The application is a local research demonstration. It binds to loopback by default and restricts development CORS to the local frontend origins. Uploads are processed in memory and discarded, with user-requested downloads produced in the browser. There is no authentication, public-serving configuration, production load/rate limiting or industrial quality-control certification. The PNG preview adds response memory and transport overhead, especially for large inputs. Public deployment requires a separate security and operational review.
+
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
 | [`src/steelsight/`](src/steelsight/) | Importable Python package |
+| [`src/steelsight/web/`](src/steelsight/web/) | Frozen-model inspection API |
+| [`frontend/`](frontend/) | React dashboard and frontend tests |
 | [`tests/`](tests/) | Automated tests |
 | [`docs/project-plan.md`](docs/project-plan.md) | Milestones and architecture assumptions |
 | [`data/README.md`](data/README.md) | Dataset storage and provenance |
