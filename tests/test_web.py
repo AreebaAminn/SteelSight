@@ -3,6 +3,7 @@
 from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from unittest import SkipTest, TestCase
 from unittest.mock import Mock, patch
@@ -18,7 +19,7 @@ try:
 
     from steelsight.data.detection import CLASS_TO_ID, DetectionTarget
     from steelsight.detection.frozen_release import load_frozen_specification
-    from steelsight.web import predictor
+    from steelsight.web import diagnose, predictor
     from steelsight.web.app import create_app
     from steelsight.web.images import UploadError, decode_upload
     from steelsight.web.predictor import InspectionService, ModelUnavailable
@@ -187,6 +188,45 @@ class ApplicationTests(TestCase):
         response["width"] = 5
         with self.assertRaises(ValidationError):
             PredictionResponse.model_validate(response)
+
+    def test_diagnostic_reports_native_predictions_before_application_cutoff(self) -> None:
+        with patch.object(self.detector, "transform", SimpleNamespace(min_size=(640,), max_size=640), create=True):
+            report = diagnose.diagnose_image(self.service, image_bytes())
+            self.assertIn("20 x 10 px", report)
+            self.assertIn("min_size=(640,), max_size=640 px", report)
+            self.assertIn("Total native predictions (score > 0.05): 3", report)
+            self.assertIn("Remaining at application cutoff (score >= 0.30): 2", report)
+            self.assertLess(report.index("scratches:"), report.index("crazing:"))
+            self.assertLess(report.index("crazing:"), report.index("inclusion:"))
+            self.assertEqual(self.detector.calls, 1)
+            self.detector.empty = True
+            self.assertIn("No native predictions.", diagnose.diagnose_image(self.service, image_bytes()))
+
+    def test_diagnostic_limits_ranking_to_ten_and_preserves_score_ties(self) -> None:
+        native = {
+            "boxes": torch.tensor([[0., 0., 1., 1.]] * 12),
+            "labels": torch.tensor([2, 1] + [3] * 10),
+            "scores": torch.tensor([.25] * 12),
+        }
+        with (
+            patch.object(self.detector, "transform", SimpleNamespace(min_size=(640,), max_size=640), create=True),
+            patch.object(self.detector, "forward", return_value=[native]),
+        ):
+            report = diagnose.diagnose_image(self.service, image_bytes())
+        self.assertIn("Total native predictions (score > 0.05): 12", report)
+        self.assertIn("Remaining at application cutoff (score >= 0.30): 0", report)
+        self.assertLess(report.index("inclusion:"), report.index("crazing:"))
+        self.assertEqual(sum(line.startswith("  ") for line in report.splitlines()), 10)
+
+    def test_diagnostic_rejects_dataset_paths_before_loading_or_reading(self) -> None:
+        with (
+            patch.dict("os.environ", {"STEELSIGHT_ROOT": str(ROOT)}),
+            patch.object(diagnose, "load_service") as load,
+            patch.object(Path, "open") as open_file,
+        ):
+            self.assertEqual(diagnose.main([str(ROOT / "data" / "fixture.jpg")]), 1)
+            open_file.assert_not_called()
+            load.assert_not_called()
 
     def test_cors_is_limited_to_local_frontend(self) -> None:
         with TestClient(create_app(lambda: self.service)) as client:

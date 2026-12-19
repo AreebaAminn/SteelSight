@@ -554,6 +554,16 @@ Open http://127.0.0.1:5173. Vite proxies requests under `/api` to the backend. T
 
 The maximum request body is 10 MiB. Decoded images must be single-frame JPEG or PNG, at most 4096 pixels per side and 8 million pixels in total. The service validates actual image bytes, applies EXIF orientation, converts to RGB and supplies float32 CHW tensors in [0, 1]. TorchVision performs normalization and resizing. The response preview contains the original orientation-corrected pixels without source metadata, so overlays and PNG exports use the same coordinates. A JSON download excludes the embedded preview and retains the original floating-point scores and coordinates. Inference time includes transfer to the model device, the detector forward pass and transfer of results back to CPU, with CUDA synchronization when applicable. It excludes decoding, encoding, waiting for the inference lock and network latency.
 
+### Diagnose an uploaded image
+
+To inspect scores before the application cutoff, run a separate local command from the repository root:
+
+```powershell
+& .\.venv\Scripts\python.exe -m steelsight.web.diagnose "C:\path\to\surface.jpg"
+```
+
+The diagnostic uses the verified frozen checkpoint and the same upload preprocessing. It prints the displayed input dimensions, model resize settings, total native detections after the 0.05 score floor and native NMS, the ten highest-confidence predictions, and the number retained at confidence 0.30. It accepts local uploads outside the project dataset directory and performs one forward pass. A zero application count can mean that native predictions have scores below 0.30, or that no predictions survived the native postprocessing.
+
 ### Verification
 
 ```powershell
