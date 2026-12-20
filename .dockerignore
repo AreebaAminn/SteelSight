@@ -1,0 +1,34 @@
+# Allowlist only build inputs. Data, split manifests, weights, experiment outputs,
+# Git history, environments, frontend files and local secrets stay out of context.
+**
+!.dockerignore
+!Dockerfile
+!deployment/
+deployment/**
+!deployment/requirements-cpu.txt
+!deployment/logging.json
+!docs/
+docs/**
+!docs/release-candidate.json
+!src/
+src/**
+!src/steelsight/
+src/steelsight/**
+!src/steelsight/*.py
+!src/steelsight/web/
+src/steelsight/web/**
+!src/steelsight/web/*.py
+!src/steelsight/data/
+src/steelsight/data/**
+!src/steelsight/data/*.py
+!src/steelsight/detection/
+src/steelsight/detection/**
+!src/steelsight/detection/*.py
+**/__pycache__/
+**/.env*
+**/*.pt
+**/*.pth
+**/*.ckpt
+**/*.safetensors
+**/*.key
+**/*.pem

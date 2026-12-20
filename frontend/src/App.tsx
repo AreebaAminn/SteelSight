@@ -12,7 +12,7 @@ function errorMessage(error: unknown): string {
 }
 
 function Research({ info }: { info: ModelInfo | null }) {
-  if (!info) return <section className="panel"><h2>Model information unavailable</h2><p>Start the local inspection backend to view its verified model details.</p></section>;
+  if (!info) return <section className="panel"><h2>Model information unavailable</h2><p>Connect to the inspection service to view its verified model details.</p></section>;
   const metrics = info.evaluation;
   return (
     <div className="research-grid">
@@ -114,8 +114,8 @@ export function App() {
           const model = await getModel(controller.signal);
           if (!controller.signal.aborted) setInfo(model);
         } else setStatusError(status.message ?? "The frozen model is unavailable.");
-      } catch {
-        if (!controller.signal.aborted) setStatusError("Unable to connect to the inspection backend. Check that it is running.");
+      } catch (failure) {
+        if (!controller.signal.aborted) setStatusError(errorMessage(failure));
       }
     }
     void connect();

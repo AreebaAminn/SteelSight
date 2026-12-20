@@ -1,11 +1,23 @@
 # SteelSight
 
-SteelSight is a computer vision portfolio project for inspecting steel surfaces. Its goal is to detect visible defects and turn model predictions into inspection outputs that someone can review. The project validates NEU-DET annotations, renders labeled examples, creates reproducible splits, and provides Faster R-CNN training and validation analysis.
+SteelSight is a computer vision research and full-stack portfolio project for human-reviewed steel surface inspection. It combines validated Pascal VOC data, reproducible PyTorch object-detection experiments, a frozen Faster R-CNN MobileNetV3 detector, independent evaluation and a React/FastAPI inspection dashboard.
 
-## Planned features
+**Independent NEU-DET test results** (270 images, 633 annotations)
 
-- Use OpenCV for image decoding and preprocessing, with shared input handling for training and inference.
-- Run inference on individual images and folders. Add visual overlays when the selected dataset supports localization.
+| Metric | Result |
+| --- | ---: |
+| COCO AP50 | 0.733572 |
+| COCO AP75 | 0.335210 |
+| COCO mAP50:95 | **0.371378** |
+| Precision (confidence 0.30, IoU 0.50) | 54.94% |
+| Recall (confidence 0.30, IoU 0.50) | 78.20% |
+
+The research progressed from a one-stage baseline through backbone, resolution, localization and classification ablations, YOLO26n comparison and matched-recall diagnostics. The selected epoch-33 checkpoint was frozen before independent testing. Crazing localization and domain shift remain significant limitations. The benchmark describes NEU-DET images and does not establish performance on arbitrary uploads.
+
+- [Portfolio showcase](docs/portfolio.md) — research journey, architecture and demonstration workflow.
+- [Model card](docs/model-card.md) and [held-out results](docs/research/milestone-19-results.md) — transparent evaluation and limitations.
+- [Local inspection and startup](#milestone-20--local-inspection-application) — use the verified detector with the React dashboard.
+- [Deployment guide](docs/deployment.md) — CPU measurements, container and static hosting instructions, security and release gates.
 
 The project targets Python 3.11 or newer. NEU-DET provides bounding boxes for exploring object detection. The milestones and working assumptions are in the [project plan](docs/project-plan.md). Dataset layout and provenance requirements are in the [data guide](data/README.md).
 
@@ -542,13 +554,15 @@ Set-Location D:\Projects\SteelSight\frontend
 npm.cmd run dev
 ```
 
-Open http://127.0.0.1:5173. Vite proxies requests under `/api` to the backend. The model is loaded once in each backend process. By default the server uses CUDA when available and CPU otherwise. Set `$env:STEELSIGHT_DEVICE = 'cpu'` before starting Uvicorn to force CPU operation, or use `'cuda'` to require CUDA. CPU operation is supported but has no independent performance benchmark. Run from the project root or set `STEELSIGHT_ROOT` to the local repository directory.
+Open http://127.0.0.1:5173. Vite proxies requests under `/api` to the backend. The model is loaded once in each backend process. By default the server uses CUDA when available and CPU otherwise. Set `$env:STEELSIGHT_DEVICE = 'cpu'` before starting Uvicorn to force CPU operation, or use `'cuda'` to require CUDA. Milestone 21 measured CPU application latency on synthetic images in the local environment. Run from the project root or set `STEELSIGHT_ROOT` to the local repository directory.
 
 ### API and input contract
 
 | Method and route | Response |
 | --- | --- |
 | `GET /api/health` | Model readiness, active device and safe initialization message if unavailable. |
+| `GET /api/live` | Liveness after application startup. |
+| `GET /api/ready` | HTTP 200 for a verified loaded model, otherwise HTTP 503. |
 | `GET /api/model` | Verified model identity, class mapping, frozen settings, recorded independent test metrics, upload limits and limitations. |
 | `POST /api/predict` | Raw JPEG or PNG request body. Returns the displayed image dimensions, model identity, confidence cutoff, scored detections, counts, inference milliseconds and a base64 PNG preview. |
 
@@ -579,7 +593,11 @@ Web tests generate synthetic images and mock detector outputs. The optional real
 
 To include the YOLO-specific research tests, run the Python test command with the previously configured `.venv-yolo\Scripts\python.exe` environment and the web-test extras available.
 
-The application is a local research demonstration. It binds to loopback by default and restricts development CORS to the local frontend origins. Uploads are processed in memory and discarded, with user-requested downloads produced in the browser. There is no authentication, public-serving configuration, production load/rate limiting or industrial quality-control certification. The PNG preview adds response memory and transport overhead, especially for large inputs. Public deployment requires a separate security and operational review.
+The application binds to loopback in local development and restricts development CORS to the local frontend origins. Uploads are processed in memory and discarded, with user-requested downloads produced in the browser. Milestone 21 adds a one-request admission limit, rate and timeout controls, production host/CORS configuration and static security headers. The PNG preview adds response memory and transport overhead, especially for large inputs. The application has no user authentication or industrial quality-control certification.
+
+## Milestone 21 · Deployment readiness and portfolio
+
+The [deployment guide](docs/deployment.md) describes the digest-pinned CPU container, private artifact provisioning and the independently deployable Cloudflare-compatible frontend. The production build uses same-origin API routing or a configured HTTPS API origin. The synthetic CPU benchmark measured approximately 174 ms median application latency on 200 × 200 inputs, 1199 ms on the maximum 8-MP image size, and a process peak working set of 1210 MiB in the Windows development environment. A 2-vCPU/2-GiB Linux container is the initial qualification target. Actual Linux container measurement, dependency/security review and artifact redistribution rights remain release gates. See the [portfolio showcase](docs/portfolio.md) for the concise research narrative.
 
 ## Repository layout
 
@@ -588,6 +606,8 @@ The application is a local research demonstration. It binds to loopback by defau
 | [`src/steelsight/`](src/steelsight/) | Importable Python package |
 | [`src/steelsight/web/`](src/steelsight/web/) | Frozen-model inspection API |
 | [`frontend/`](frontend/) | React dashboard and frontend tests |
+| [`Dockerfile`](Dockerfile) | CPU inference container build |
+| [`deployment/`](deployment/) | Runtime dependency pins and environment example |
 | [`tests/`](tests/) | Automated tests |
 | [`docs/project-plan.md`](docs/project-plan.md) | Milestones and architecture assumptions |
 | [`data/README.md`](data/README.md) | Dataset storage and provenance |
