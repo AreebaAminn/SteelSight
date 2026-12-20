@@ -1,6 +1,6 @@
 # SteelSight deployment guide
 
-**Status (2026-12-20)** — deployment preparation and local verification. A public inference release requires the remaining artifact-rights, dependency and container qualification reviews below.
+**Status (2026-12-20)** — Milestone 21 local Linux/amd64 container build, inference and React dashboard testing passed. See [testing results](research/milestone-21-results.md). Public inference release remains subject to the release gates below.
 
 ## Architecture
 
@@ -54,7 +54,7 @@ Provision from an operator-managed encrypted volume or private artifact store, u
 
 The [Dockerfile](../Dockerfile) targets Linux/amd64, using a digest-pinned Python 3.11.16 Debian slim base, an exact [runtime dependency list](../deployment/requirements-cpu.txt) and the official CPU-only PyTorch 2.11.0 and TorchVision 0.26.0 wheels. The .dockerignore admits only the necessary Python source, dependency file and frozen JSON specification. Build-time import and CPU NMS checks are included. The runtime executes as UID/GID 10001 and supports read-only filesystem and artifact mounts. Local CUDA inference continues through the existing environment. [PyTorch wheel matrix](https://pytorch.org/get-started/previous-versions/) · [Docker reproducible builds](https://docs.docker.com/build/building/reproducible-builds/)
 
-The following commands are for local qualification after Docker is installed. Keep the host port bound to loopback during review.
+The following commands reproduce the successful local Docker test. Keep the host port bound to loopback during review.
 
 ```powershell
 Set-Location D:\Projects\SteelSight
@@ -73,7 +73,7 @@ docker run --rm --name steelsight-api-review --platform linux/amd64 `
   steelsight-api:milestone-21
 ```
 
-Ensure the mounted files are readable by UID 10001. On the Linux host, use a dedicated private mount directory and appropriate ownership. The initial 2 CPU/2 GiB limit is a qualification target based on local measurements, with Linux container performance still to be measured. Avoid multiple Uvicorn workers because each loads its own model and maintains an independent admission limit. [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/)
+Ensure the mounted files are readable by UID 10001. On the Linux host, use a dedicated private mount directory and appropriate ownership. Local Linux/amd64 testing passed with 2 CPUs and 2 GiB memory. Retain this allocation as the starting point for qualification on the intended deployment host. Avoid multiple Uvicorn workers because each loads its own model and maintains an independent admission limit. [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/)
 
 Check startup, model identity and resources in another terminal:
 
@@ -132,6 +132,8 @@ The generated `dist/_headers` sets clickjacking, MIME-sniffing, permissions and 
 
 ## CPU feasibility measurements
 
+### Windows in-process benchmark
+
 Run the reproducible benchmark on the Windows development machine or a qualified Linux host with the optional benchmark/test extras:
 
 ```powershell
@@ -148,9 +150,26 @@ The final local report is `artifacts/benchmarks/milestone-21-cpu-final.json` (Gi
 | 200 × 200, five requests | 163.6 ms median | 173.9 ms median | 805 MiB |
 | 4000 × 2000, three requests | 258.9 ms median | 1199.0 ms median | 1188 MiB |
 
-The operating-system lifetime peak working set was 1210.3 MiB. The largest sampled increase over pre-request RSS was 311.4 MiB during an 8-MP request. Its JPEG was approximately 6 MB and its original-resolution base64 PNG JSON response approximately 34 MB. The service reported CPU ready and readiness HTTP 200. RSS is resident working-set memory sampled every 10 ms, so unsampled instantaneous peaks are possible. The startup excludes Python and library imports and benefits from the local filesystem cache. The CPU-only Linux image has a different memory profile and has yet to be built or measured.
+The operating-system lifetime peak working set was 1210.3 MiB. The largest sampled increase over pre-request RSS was 311.4 MiB during an 8-MP request. Its JPEG was approximately 6 MB and its original-resolution base64 PNG JSON response approximately 34 MB. The service reported CPU ready and readiness HTTP 200. RSS is resident working-set memory sampled every 10 ms, so unsampled instantaneous peaks are possible. The startup excludes Python and library imports and benefits from the local filesystem cache.
 
-CPU inference is practical for a small, sequential portfolio demonstration on the measured laptop. Start Linux qualification with 2 vCPUs and 2 GiB memory per worker, then measure cold startup, actual container RSS/cgroup memory, concurrent connection backpressure, near-limit image requests and egress on the intended host. A 512 MiB service is below the observed Windows working set. The backend may use a CPU-only wheel in Linux, so do not extrapolate an exact memory minimum from this experiment. Costs depend on the selected host's CPU, memory, idle/startup policy, request limits, storage and egress. No price estimate or hosting plan was selected.
+### Linux/amd64 Docker smoke test
+
+The container build and runtime checks passed on source revision `ba9ed8230a5bcb3b2e74b85f7a989063ca2d09f5`, with the frozen checkpoint and manifest SHA-256 hashes verified.
+
+| Observation | Result |
+| --- | --- |
+| Container allocation | 2 CPUs, 2 GiB memory |
+| Model initialization | 1.29 s |
+| 200 × 200 scratches prediction | 1 detection, 97.57% confidence |
+| 4000 × 2000 prediction | 1 detection, 202.18 ms reported inference time |
+| Memory after the large-image test | 506.9 MiB / 2 GiB |
+| Final health / `OOMKilled` | Healthy / `false` |
+| React dashboard and annotated PNG/JSON export contents | Passed / verified |
+| Test container shutdown | Successful |
+
+Docker memory usage is a post-request snapshot. The initialization and inference timings are individual observations. Peak container memory, repeated latency distributions and end-to-end request timing remain unmeasured on Linux. See the [Milestone 21 results](research/milestone-21-results.md).
+
+CPU inference is practical for a small, sequential portfolio demonstration on the measured laptop and passed the local 2-CPU/2-GiB Docker test. For qualification on the intended deployment host, retain the tested allocation as an initial sizing target and measure cold startup, peak container RSS/cgroup memory, concurrent connection backpressure, near-limit image requests and egress. The Windows working-set peak and Linux post-request snapshot use different resource measurement scopes. An exact minimum safe memory allocation remains unestablished. Costs depend on the selected host's CPU, memory, idle/startup policy, request limits, storage and egress. No price estimate or hosting plan was selected.
 
 ## Licensing and release gates
 
@@ -158,11 +177,11 @@ The [NEU dataset authors' page](https://faculty.neu.edu.cn/songkechen/zh_CN/zdyl
 
 The dependency review checked the pinned runtime releases against PyPI release vulnerability metadata. The web stack was updated to FastAPI 0.168.3, Starlette 1.11.2, Pydantic 2.14.4 and Uvicorn 0.58.0, and the CPU lock uses filelock 4.7.0. No advisories were listed for those releases in that check. The frozen PyTorch 2.11.0 release remains affected by [CVE-2025-3000](https://github.com/advisories/GHSA-rrmf-rvhw-rf47) involving TorchScript compilation, fixed in 2.13.0. The inference path uses trusted weights and ordinary eager TorchVision predictions; it does not accept user TorchScript. Torch 2.11's dependency constraint `setuptools<82` also prevents adopting the fixed versions for advisories [GHSA-h35f-9h28-mq5c](https://github.com/advisories/GHSA-h35f-9h28-mq5c), [GHSA-xmj3-9gf7-h52w](https://github.com/advisories/GHSA-xmj3-9gf7-h52w) and PYSEC-2026-3447 at this time. These concern packaging/build paths. The container resolves pinned binary wheels only and has no public package-install interface. Treat the remaining advisories as a security review item rather than changing the frozen detector's runtime silently.
 
-Docker was unavailable on the development machine. Image construction, CPU wheel native-operator checks, package compatibility, registry/image scanning, non-root mounts, cold container startup and host resource qualification remain required before public launch. Confirm the configured gateway's limits and budget, apply the license review, and verify the actual container health and synthetic-image API response before exposure. The static frontend may be reviewed independently while model access remains private.
+Subsequent local Linux/amd64 Docker testing passed, including frozen artifact verification, both inspection requests, React dashboard integration, export content verification and final health checks. The container reported `OOMKilled: false` and stopped successfully. See the [Milestone 21 results](research/milestone-21-results.md). Registry/image scanning and qualification on the intended deployment host remain required before public launch. Confirm the configured gateway's limits and budget, apply the license review, and verify the actual container health and synthetic-image API response before exposure. The static frontend may be reviewed independently while model access remains private.
 
 ## Verification record
 
-Local implementation verification on source revision `43a3439fca2ab12e74829d959ccc36bdcedb0765` with the Milestone 21 working-tree changes:
+Initial local implementation verification on source revision `43a3439fca2ab12e74829d959ccc36bdcedb0765` with the Milestone 21 working-tree changes:
 
 | Check | Result |
 | --- | --- |
@@ -175,11 +194,12 @@ Local implementation verification on source revision `43a3439fca2ab12e74829d959c
 | Local production-configured CPU API via the Vite preview proxy | HTTP 200 for static page, health/readiness/model and generated 200 × 200 prediction; 2 returned detections, confidence 0.30 |
 | CUDA regression smoke | HTTP 200 and verified CUDA readiness on a generated 200 × 200 PNG; zero retained predictions at confidence 0.30 |
 | Linux amd64 CPU wheel availability | Pinned Torch and TorchVision versions found in the official CPU index |
-| Docker build | Unverified (Docker CLI unavailable) |
 | Frozen specification, checkpoint, manifest | Exact SHA-256 matches |
 | Git whitespace check | Passed |
 
 The CPU proxy smoke's Uvicorn log reported 0.65 s for verified model initialization after process startup. Both preview servers were stopped after verification. The synthetic detections have no annotated ground truth. The new Starlette release emits a test-client deprecation warning for the existing HTTPX dependency; the regression suite still passes.
+
+The subsequent Linux/amd64 Docker build, container runtime, dashboard integration and export content checks passed on source revision `ba9ed8230a5bcb3b2e74b85f7a989063ca2d09f5`. See the [Docker smoke test observations](#linuxamd64-docker-smoke-test) and [detailed results](research/milestone-21-results.md).
 
 ## Rollback
 
