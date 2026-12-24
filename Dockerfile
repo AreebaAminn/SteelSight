@@ -19,6 +19,33 @@ RUN python -m pip install --only-binary=:all: pip==26.3.1 \
        --index-url https://download.pytorch.org/whl/cpu torch==2.11.0+cpu torchvision==0.26.0+cpu \
     && python -m pip check
 
+# Keep the frozen wheel layer intact. Refresh these pins from signed Bookworm
+# security metadata together. Disable retries while bootstrapping APT 2.6.2.
+RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
+    set -eu; \
+    echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian-security bookworm-security main' > /tmp/security.list; \
+    security_apt() { apt-get -o Acquire::Retries=0 -o Dir::Etc::sourcelist=/tmp/security.list -o Dir::Etc::sourceparts=- "$@"; }; \
+    security_apt -o APT::Update::Error-Mode=any update; \
+    DEBIAN_FRONTEND=noninteractive security_apt install -y --only-upgrade --no-remove --no-install-recommends \
+        apt=2.6.2 libapt-pkg6.0=2.6.2 \
+        ca-certificates=20250419~deb12u2 \
+        libc6=2.36-9+deb12u15 libc-bin=2.36-9+deb12u15 \
+        libpam-modules=1.5.2-6+deb12u3 libpam-modules-bin=1.5.2-6+deb12u3 \
+        libpam-runtime=1.5.2-6+deb12u3 libpam0g=1.5.2-6+deb12u3 \
+        libpcre2-8-0=10.42-1+deb12u2 \
+        libssl3=3.0.22-1~deb12u2 openssl=3.0.22-1~deb12u2 \
+        libzstd1=1.5.4+dfsg2-5+deb12u1 \
+        login=1:4.13.1+dfsg1-0+deb12u1 passwd=1:4.13.1+dfsg1-0+deb12u1 \
+        perl-base=5.36.0-7+deb12u4 \
+        tzdata=2026f-0+deb12u1 \
+        bsdutils=1:2.38.1-5+deb12u4 libblkid1=2.38.1-5+deb12u4 \
+        libmount1=2.38.1-5+deb12u4 libsmartcols1=2.38.1-5+deb12u4 \
+        libuuid1=2.38.1-5+deb12u4 mount=2.38.1-5+deb12u4 \
+        util-linux=2.38.1-5+deb12u4 util-linux-extra=2.38.1-5+deb12u4 \
+        zlib1g=1:1.2.13.dfsg-1+deb12u1; \
+    apt-get clean; \
+    rm /tmp/security.list
+
 COPY src/steelsight /app/src/steelsight
 COPY docs/release-candidate.json /app/docs/release-candidate.json
 COPY deployment/logging.json /app/deployment/logging.json
