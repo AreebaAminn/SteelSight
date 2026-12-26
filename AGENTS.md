@@ -2,6 +2,9 @@
 
 ## Scope and workflow
 
+- SteelSight has a permanent hard budget of $0 across all milestones. Do not recommend, provision or use paid hosting, VPSs, paid subscriptions, paid APIs, services that require a payment card, or resources that could incur charges, including automatic upgrades and billable overages.
+- Prefer free and open-source tools, local Docker inference, and genuinely free CI/CD and static portfolio hosting with no billing risk.
+- Check current free limits against measured workload needs and preserve security, privacy and licensing restrictions. If continuous hosting cannot meet these conditions, explain the limits and provide a $0 alternative.
 - Review relevant files and existing changes before editing. Preserve user work and keep changes focused on the current task.
 - Keep `README.md`, `docs/project-plan.md`, and `data/README.md` aligned with changes to setup, architecture, and data handling.
 - Download datasets, install large dependencies, and start training only when the active task authorizes that work.
