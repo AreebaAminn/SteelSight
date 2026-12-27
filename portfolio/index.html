@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080e15">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>SteelSight — AI-Powered Steel Surface Defect Detection</title>
+  <meta name="author" content="Areeba Amin">
+  <meta name="description" content="Explore SteelSight, a computer vision project for locating six types of steel defects. Review the Faster R-CNN architecture, independent evaluation and dashboard.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="SteelSight — AI-Powered Steel Surface Defect Detection">
+  <meta property="og:description" content="A computer vision case study from controlled training experiments to human-reviewed inspection.">
+  <meta property="og:image" content="assets/share.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="SteelSight demo with a synthetic steel coil and simulated detection scores">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="assets/mark.svg">
+  <link rel="preload" as="font" href="assets/manrope-latin.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></symbol>
+  <symbol id="out" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+  <symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8"/></symbol>
+  <symbol id="repo" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 7.5v9M18 8.5C18 16 6 11 6 16.5"/></symbol>
+  <symbol id="stack" viewBox="0 0 32 32"><path d="m16 3 14 7-14 7L2 10zM2 16l14 7 14-7M2 22l14 7 14-7"/></symbol>
+  <symbol id="scan" viewBox="0 0 32 32"><path d="M4 11V4h7m10 0h7v7m0 10v7h-7m-10 0H4v-7"/><rect x="10" y="10" width="12" height="12" rx="1"/></symbol>
+  <symbol id="chart" viewBox="0 0 32 32"><path d="M4 4v24h25M10 22v-6m8 6V6m8 16V11" /></symbol>
+  <symbol id="target" viewBox="0 0 32 32"><circle cx="16" cy="16" r="12"/><circle cx="16" cy="16" r="6"/><path d="M16 1v7m0 16v7M1 16h7m16 0h7"/></symbol>
+  <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12c6-10 14-10 20 0-6 10-14 10-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+</svg>
+<header class="topbar">
+  <div class="wrap header-row">
+    <a class="brand" href="#overview"><img src="assets/mark.svg" width="35" height="35" alt="">SteelSight</a>
+    <nav aria-label="Main" id="navigation">
+      <a href="#overview" aria-current="location">Overview</a>
+      <a href="#defects">Defects</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#research">Research</a>
+      <a href="#results">Results</a>
+      <a href="#dashboard">Dashboard</a>
+      <a href="#engineering">Engineering</a>
+    </nav>
+    <a class="button small" href="https://github.com/AreebaAminn/SteelSight"><svg class="icon" aria-hidden="true"><use href="#repo"/></svg> GitHub <svg class="icon" aria-hidden="true"><use href="#out"/></svg></a>
+    <button type="button" class="menu" aria-controls="navigation" aria-expanded="false" aria-label="Menu" hidden><span></span><span></span></button>
+  </div>
+</header>
+<main id="content">
+  <section id="overview" aria-labelledby="hero-title">
+    <div class="hero">
+      <div class="wrap hero-grid">
+        <div class="intro">
+          <div class="eyebrow">Computer vision <span class="slash">/</span> Case study</div>
+          <h1 id="hero-title">SteelSight <span>AI-Powered Steel Surface<br>Defect Detection</span></h1>
+          <p>A Faster R-CNN detector marks six types of surface defects on hot-rolled steel for human review.</p>
+          <div class="actions">
+            <a class="button primary" href="#results">Explore results <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+            <a class="button" href="#dashboard"><svg class="icon" aria-hidden="true"><use href="#screen"/></svg> Preview dashboard</a>
+          </div>
+        </div>
+        <figure class="coil">
+          <img src="assets/steel-coil.webp" fetchpriority="high" width="1920" height="1360" alt="Synthetic steel coil with a long scratch and a cluster of small pits.">
+          <div class="markers" aria-hidden="true">
+            <span class="box scratch"><b>Scratches <em>94.2%</em></b></span>
+            <span class="box pit"><b>Pitted surface <em>87.6%</em></b></span>
+          </div>
+          <figcaption>Synthetic demo · Simulated scores</figcaption>
+        </figure>
+      </div>
+    </div>
+    <div class="strip">
+      <dl class="wrap facts">
+        <div><dt><svg class="icon" aria-hidden="true"><use href="#stack"/></svg>Annotated images</dt><dd>1,800</dd></div>
+        <div><dt><svg class="icon" aria-hidden="true"><use href="#scan"/></svg>Defect classes</dt><dd>6</dd></div>
+        <div><dt><svg class="icon" aria-hidden="true"><use href="#target"/></svg>Held-out AP50</dt><dd>0.733572</dd></div>
+        <div><dt><svg class="icon" aria-hidden="true"><use href="#chart"/></svg>Held-out mAP50:95</dt><dd>0.371378</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="defects" class="wrap block" aria-labelledby="defects-title">
+    <div class="eyebrow">01 &nbsp;/&nbsp; Inspection problem</div>
+    <div class="section-head">
+      <h2 id="defects-title">Six surface defects</h2>
+      <p>On rolled steel, a fine scratch can blend into the grain. An inspector needs to see both the type of defect and where to look. These synthetic textures illustrate the six NEU-DET categories.</p>
+    </div>
+    <ul class="samples">
+      <li>
+        <img src="assets/crazing.webp" width="704" height="432" alt="" loading="lazy">
+        <h3>Crazing</h3><p>A fine network of cracks.</p>
+      </li>
+      <li>
+        <img src="assets/inclusion.webp" width="704" height="432" alt="" loading="lazy">
+        <h3>Inclusion</h3><p>Embedded flecks or streaks.</p>
+      </li>
+      <li>
+        <img src="assets/patches.webp" width="704" height="432" alt="" loading="lazy">
+        <h3>Patches</h3><p>Irregular areas of discoloration.</p>
+      </li>
+      <li>
+        <img src="assets/pitted-surface.webp" width="704" height="432" alt="" loading="lazy">
+        <h3>Pitted surface</h3><p>Small clusters of depressions.</p>
+      </li>
+      <li>
+        <img src="assets/rolled-in-scale.webp" width="704" height="432" alt="" loading="lazy">
+        <h3>Rolled-in scale</h3><p>Oxide pressed into the surface.</p>
+      </li>
+      <li>
+        <img src="assets/scratches.webp" width="704" height="432" alt="" loading="lazy">
+        <h3>Scratches</h3><p>Long, narrow surface marks.</p>
+      </li>
+    </ul>
+  </section>
+
+  <section id="architecture" class="band" aria-labelledby="arch-title">
+    <div class="wrap block">
+      <div class="eyebrow">02 &nbsp;/&nbsp; Architecture</div>
+      <h2 id="arch-title">From pixels to regions</h2>
+      <p class="lead">The private inspection application uses a two-stage Faster R-CNN detector. It first proposes regions of interest, then assigns a class and refines the box around each defect.</p>
+      <ol class="pipeline">
+        <li><img src="assets/pipeline.svg#input" loading="lazy" width="200" height="126" alt="">
+          <h3>Prepare the image</h3><p>FastAPI validates a JPEG or PNG. TorchVision normalizes an RGB tensor and resizes it with a 640 px cap.</p></li>
+        <li><img src="assets/pipeline.svg#backbone" loading="lazy" width="200" height="126" alt="">
+          <h3>Extract features</h3><p>MobileNetV3-Large feeds a feature pyramid network (FPN) that represents textures at several scales.</p></li>
+        <li><img src="assets/pipeline.svg#proposals" loading="lazy" width="200" height="126" alt="">
+          <h3>Propose regions</h3><p>The region proposal network identifies likely locations. RoI Align samples features within each candidate box.</p></li>
+        <li><img src="assets/pipeline.svg#output" loading="lazy" width="200" height="126" alt="">
+          <h3>Localize defects</h3><p>The detector scores classes and adjusts coordinates. The dashboard displays surviving boxes with scores of 0.30 or higher.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="research" class="wrap block split" aria-labelledby="research-title">
+    <div>
+      <div class="eyebrow">03 &nbsp;/&nbsp; Research</div>
+      <h2 id="research-title">Choosing the detector</h2>
+      <p class="lead">We held the split constant while testing changes to the backbone, input size and loss weights. Validation results guided model selection.</p>
+      <a class="link" href="https://github.com/AreebaAminn/SteelSight/blob/61c211c5d185881effe3f13327573b690814484c/docs/portfolio.md">Explore the experiments <svg class="icon" aria-hidden="true"><use href="#out"/></svg></a>
+    </div>
+    <div class="method">
+      <h3>01 <span>Fix the data split</span></h3>
+      <p>We checked the Pascal VOC annotations and used seed 42 to split 1,800 grayscale images. Exact pixel duplicates stayed together.</p>
+      <div class="division" aria-hidden="true"></div>
+      <ul><li>1,260 train</li><li>270 validation</li><li>270 test</li></ul>
+      <h3>02 <span>Compare one change at a time</span></h3>
+      <p>For example, doubling the box regression loss weight improved validation mAP50:95 from 0.353211 to 0.357939 in the paired experiment.</p>
+      <h3>03 <span>Freeze before testing</span></h3>
+      <p>We selected the epoch 33 checkpoint with two trainable backbone stages, then fixed preprocessing and the score cutoff before the independent test.</p>
+    </div>
+  </section>
+
+  <section id="results" class="band" aria-labelledby="results-title">
+    <div class="wrap block">
+      <div class="eyebrow">04 &nbsp;/&nbsp; Independent evaluation</div>
+      <div class="section-head">
+        <h2 id="results-title">Held-out results</h2>
+        <p>Across 270 test images with 633 annotated defects, average precision fell by more than half when the required box overlap rose from 50% to 75%. Crazing was hardest to localize precisely, with AP75 of 0.039510.</p>
+      </div>
+      <dl class="metrics">
+        <div><dt>AP50</dt><dd>0.733572</dd></div>
+        <div><dt>AP75</dt><dd>0.335210</dd></div>
+        <div><dt>mAP50:95</dt><dd>0.371378</dd></div>
+        <div><dt>Precision</dt><dd>54.94%</dd></div>
+        <div><dt>Recall</dt><dd>78.20%</dd></div>
+      </dl>
+      <p class="note">Average precision (AP) uses all native detections. Precision and recall use a score of at least 0.30 and intersection over union (IoU) of at least 0.50.</p>
+      <div class="chart panel">
+        <div class="chart-head">
+          <h3>Average precision by class</h3>
+          <div class="segmented" role="group" aria-label="Chart metric" hidden>
+            <button type="button" aria-pressed="false" data-column="1">AP50</button>
+            <button type="button" aria-pressed="false" data-column="2">AP75</button>
+            <button type="button" aria-pressed="true" data-column="3">AP50:95</button>
+          </div>
+        </div>
+        <div id="bars" hidden></div>
+        <p id="chart-note" aria-live="polite">AP50:95 averages ten box overlap thresholds from 0.50 through 0.95.</p>
+        <details open>
+          <summary>Full results table</summary>
+          <table>
+            <caption>Average precision, 0 to 1. Higher is better.</caption>
+            <thead><tr><th scope="col">Class</th><th scope="col">AP50</th><th scope="col">AP75</th><th scope="col">AP50:95</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Crazing</th><td>0.362888</td><td>0.039510</td><td>0.114912</td></tr>
+              <tr><th scope="row">Inclusion</th><td>0.689805</td><td>0.293985</td><td>0.345596</td></tr>
+              <tr><th scope="row">Patches</th><td>0.867566</td><td>0.579600</td><td>0.508170</td></tr>
+              <tr><th scope="row">Pitted surface</th><td>0.896898</td><td>0.453213</td><td>0.519860</td></tr>
+              <tr><th scope="row">Rolled-in scale</th><td>0.664912</td><td>0.172051</td><td>0.251915</td></tr>
+              <tr><th scope="row">Scratches</th><td>0.919363</td><td>0.472901</td><td>0.487813</td></tr>
+            </tbody>
+          </table>
+        </details>
+      </div>
+      <a class="link" href="https://github.com/AreebaAminn/SteelSight/blob/61c211c5d185881effe3f13327573b690814484c/docs/research/milestone-19-results.md">Read the evaluation report <svg class="icon" aria-hidden="true"><use href="#out"/></svg></a>
+    </div>
+  </section>
+
+  <section id="dashboard" class="wrap block" aria-labelledby="dashboard-title">
+    <div class="eyebrow">05 &nbsp;/&nbsp; Dashboard</div>
+    <div class="section-head">
+      <h2 id="dashboard-title">Inspection preview</h2>
+      <p>The private React dashboard pairs each region with a class and a score. This demo uses synthetic images and hand-placed boxes. All confidence scores here are simulated.</p>
+    </div>
+    <div class="dashboard panel">
+      <div class="dash-top">
+        <h3><svg class="icon" aria-hidden="true"><use href="#scan"/></svg> Surface inspection</h3>
+        <span>Demo · No model output</span>
+      </div>
+      <div class="dash-body">
+        <figure class="sample-view">
+          <img id="sample" src="assets/scratches.webp" width="704" height="432" loading="lazy" alt="Simulated scratches on a steel surface">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" id="overlay" aria-hidden="true">
+            <rect id="region" x="34" y="5" width="31" height="90"/>
+          </svg>
+        </figure>
+        <div class="readout">
+          <div class="tools" hidden>
+            <label for="example">Example surface</label>
+            <select id="example">
+              <option data-box="15 11 70 77" data-score="82.6" value="0">Crazing</option>
+              <option data-box="14 28 57 36" data-score="79.3" value="1">Inclusion</option>
+              <option data-box="12 11 75 80" data-score="90.8" value="2">Patches</option>
+              <option data-box="23 20 52 54" data-score="87.6" value="3">Pitted surface</option>
+              <option data-box="12 15 75 69" data-score="76.4" value="4">Rolled-in scale</option>
+              <option data-box="34 5 31 90" data-score="94.2" value="5" selected>Scratches</option>
+            </select>
+            <button type="button" id="boxes" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#eye"/></svg> Show boxes <span></span></button>
+          </div>
+          <div aria-live="polite" aria-atomic="true">
+            <h3>Simulated confidence</h3>
+            <p class="reading"><span id="type">Scratches</span> <strong id="score">94.2%</strong></p>
+          </div>
+          <p class="note">The local application can export an annotated PNG or JSON. This preview runs entirely in your browser with no model or upload.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="engineering" aria-labelledby="eng-title">
+    <div class="wrap block">
+      <div class="eyebrow">06 &nbsp;/&nbsp; Engineering</div>
+      <h2 id="eng-title">Reproducible inspection</h2>
+      <div class="engineering">
+        <div><h3>PyTorch &amp; TorchVision</h3><p>The CPU image pins the framework pair. Startup checks verify the model and manifest hashes, and local tests exercise native detection operators.</p></div>
+        <div><h3>FastAPI &amp; React</h3><p>A single worker loads the detector once and admits one inspection at a time. The API validates image size, keeps uploads in memory and returns original-image coordinates.</p></div>
+        <div><h3>Docker &amp; MLOps</h3><p>A non-root container reads private artifacts through read-only mounts. Local checks cover readiness, prediction consistency, memory use, dependency inventories and security scans.</p></div>
+      </div>
+      <a class="link" href="https://github.com/AreebaAminn/SteelSight/blob/61c211c5d185881effe3f13327573b690814484c/docs/deployment.md">Review the engineering guide <svg class="icon" aria-hidden="true"><use href="#out"/></svg></a>
+      <aside class="limits">
+        <h3>Research limitations</h3>
+        <p>Crazing was especially hard to localize, with AP75 of 0.039510. The test set covers a narrow range of surfaces and lighting. Scores are uncalibrated, and results may change on a factory line. A trained person must review detections. The system has no certification for safety decisions or automated product rejection.</p>
+      </aside>
+    </div>
+  </section>
+</main>
+<footer>
+  <div class="wrap credit">
+    <div>
+      <h3>Built by Areeba Amin</h3>
+      <p>A computer science graduate focused on machine learning and computer vision, Areeba trained and evaluated the detector, built the FastAPI service and React dashboard, and packaged the CPU runtime in Docker.</p>
+    </div>
+    <a class="link" rel="author" href="https://github.com/AreebaAminn">GitHub profile <svg class="icon" aria-hidden="true"><use href="#out"/></svg></a>
+  </div>
+  <div class="wrap footer-row">
+    <a class="brand" href="#overview"><img src="assets/mark.svg" alt="" width="32" height="32">SteelSight</a>
+    <nav aria-label="Resources">
+      <a href="https://github.com/AreebaAminn/SteelSight/blob/61c211c5d185881effe3f13327573b690814484c/docs/model-card.md">Model card <svg class="icon" aria-hidden="true"><use href="#out"/></svg></a>
+      <a href="https://github.com/AreebaAminn/SteelSight/blob/61c211c5d185881effe3f13327573b690814484c/docs/portfolio.md">Project documentation <svg class="icon" aria-hidden="true"><use href="#out"/></svg></a>
+      <a href="https://github.com/AreebaAminn/SteelSight">GitHub <svg class="icon" aria-hidden="true"><use href="#out"/></svg></a>
+    </nav>
+    <a class="up" href="#overview">Back to top <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+  </div>
+</footer>
+</body>
+</html>

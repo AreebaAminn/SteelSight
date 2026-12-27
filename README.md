@@ -14,7 +14,7 @@ SteelSight is a computer vision research and full-stack portfolio project for hu
 
 The research progressed from a one-stage baseline through backbone, resolution, localization and classification ablations, YOLO26n comparison and matched-recall diagnostics. The selected epoch-33 checkpoint was frozen before independent testing. Crazing localization and domain shift remain significant limitations. The benchmark describes NEU-DET images and does not establish performance on arbitrary uploads.
 
-- [Portfolio showcase](docs/portfolio.md) — research journey, architecture and demonstration workflow.
+- [Static portfolio preview](#static-portfolio-preview) and [project overview](docs/portfolio.md) — architecture, experiments, independent results and an illustrative dashboard.
 - [Model card](docs/model-card.md) and [held-out results](docs/research/milestone-19-results.md) — transparent evaluation and limitations.
 - [Local inspection and startup](#milestone-20--local-inspection-application) — use the verified detector with the React dashboard.
 - [Deployment guide](docs/deployment.md) — CPU measurements, container and static hosting instructions, security and release gates.
@@ -599,6 +599,18 @@ The application binds to loopback in local development and restricts development
 
 The [deployment guide](docs/deployment.md) describes the digest-pinned CPU container, private artifact provisioning and the independently deployable Cloudflare-compatible frontend. The production build uses same-origin API routing or a configured HTTPS API origin. The synthetic CPU benchmark measured approximately 174 ms median application latency on 200 × 200 inputs, 1199 ms on the maximum 8-MP image size, and a process peak working set of 1210 MiB in the Windows development environment. Local Linux/amd64 Docker testing subsequently passed with 2 CPUs and 2 GiB memory. The large-image request reported 202.18 ms inference time and the post-request container memory snapshot was 506.9 MiB. Qualification and peak-memory measurement on the intended deployment host, dependency/security review and artifact redistribution rights remain release gates. See the [Docker test results](docs/research/milestone-21-results.md) and [portfolio showcase](docs/portfolio.md).
 
+## Static portfolio preview
+
+From the repository root, serve only the [portfolio directory](portfolio/) on loopback. No package installation, Docker image, API, model or dataset is needed.
+
+```powershell
+python -m http.server 8765 --bind 127.0.0.1 --directory portfolio
+```
+
+Open [the local portfolio](http://127.0.0.1:8765/) and stop the server with Ctrl+C. The chart uses the [independent evaluation report](docs/research/milestone-19-results.md). The coil and six textures are original procedural illustrations. The demonstration boxes and scores are illustrative. The SVGs are original, and the social card is a rendering of the hero. Manrope Latin is self-hosted under the [SIL Open Font License](portfolio/assets/OFL.txt).
+
+The site is independent of the React inspection dashboard. Keep the [artifact restrictions](data/README.md) in force. Before any separately approved publication, set an absolute social image URL and canonical URL for the confirmed host. Check that the host applies [the static response headers](portfolio/_headers). Python's preview server serves the HTML policy but does not interpret this host configuration.
+
 ## Repository layout
 
 | Path | Purpose |
@@ -606,6 +618,7 @@ The [deployment guide](docs/deployment.md) describes the digest-pinned CPU conta
 | [`src/steelsight/`](src/steelsight/) | Importable Python package |
 | [`src/steelsight/web/`](src/steelsight/web/) | Frozen-model inspection API |
 | [`frontend/`](frontend/) | React dashboard and frontend tests |
+| [`portfolio/`](portfolio/) | Independent static case study and synthetic inspection preview |
 | [`Dockerfile`](Dockerfile) | CPU inference container build |
 | [`deployment/`](deployment/) | Runtime dependency pins and environment example |
 | [`tests/`](tests/) | Automated tests |
